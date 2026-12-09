@@ -119,9 +119,9 @@ def normalize_section_title(plain: str) -> str | None:
     if not m:
         return None
     rest = m.group(2).strip()
-    # Extract trailing point note like "(3,0 điểm – Mỗi câu...)"
+    # Extract trailing note like "(3,0 điểm – Mỗi câu...)" or "(12 câu)"
     pts_note = ""
-    pm = re.search(r"(\([^)]*điểm[^)]*\))\s*$", rest, flags=re.IGNORECASE)
+    pm = re.search(r"(\([^)]*(?:điểm|câu)[^)]*\))\s*$", rest, flags=re.IGNORECASE)
     if pm:
         pts_note = " " + pm.group(1).strip()
 

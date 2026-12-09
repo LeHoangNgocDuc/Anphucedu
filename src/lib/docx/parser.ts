@@ -1350,11 +1350,25 @@ export async function parseStandardizedDocx(
       applyMetadataHeuristics(plain);
       if (
         !title &&
-        /ĐỀ\s*(?:ÔN\s*TẬP|KIỂM\s*TRA|THI|KHẢO\s*SÁT|MINH\s*HỌA|PHÁT\s*TRIỂN)/i.test(plain) &&
+        /(?:ĐỀ\s*(?:ÔN\s*TẬP|KIỂM\s*TRA|THI|KHẢO\s*SÁT|MINH\s*HỌA|PHÁT\s*TRIỂN)|CHUYÊN\s*ĐỀ|PHIẾU\s*(?:HỌC\s*TẬP|BÀI\s*TẬP)|BÀI\s*TẬP\s*(?:ÔN\s*TẬP|CHƯƠNG))/i.test(
+          plain
+        ) &&
         !/^PHẦN\s/i.test(plain)
       ) {
-        title = plain.replace(/^\s*ĐÁP\s*ÁN\s+/i, '').trim();
-        continue;
+        const cleanedTitle = plain
+          .replace(/^\s*ĐÁP\s*ÁN\s+/i, '')
+          .replace(/\[\s*MÃ\s*ĐỀ\s*:[^\]]+\]/gi, '')
+          .trim();
+        if (cleanedTitle) {
+          title = cleanedTitle;
+          const chMatch = cleanedTitle.match(/^CHUYÊN\s*ĐỀ\s*[:\-–]\s*(.+)$/i);
+          if (chMatch && topic === 'Ôn tập tổng hợp') {
+            topic = chMatch[1]
+              .replace(/\s*[-–]\s*TOÁN\s*\d+\s*$/i, '')
+              .trim();
+          }
+          continue;
+        }
       }
     }
 
