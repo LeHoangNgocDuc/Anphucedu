@@ -37,6 +37,7 @@ export async function GET(
   }
 
   const loaded = await readAssetStreamOrBuffer({
+    assetId: id,
     storageProvider: String(asset.storage_provider),
     storagePath: String(asset.storage_path),
     accessLevel,

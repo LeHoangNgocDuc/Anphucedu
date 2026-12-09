@@ -6,19 +6,57 @@ import { DEFAULT_SHORT_ANSWER_CONFIG, type SystemSettings } from './types';
 let _client: Client | null = null;
 let _schemaPromise: Promise<void> | null = null;
 
+function findEnvByPattern(
+  exactKeys: string[],
+  suffixPattern: RegExp,
+  valuePrefix?: string
+): string {
+  for (const k of exactKeys) {
+    const v = process.env[k]?.trim();
+    if (v) return v;
+  }
+  for (const [k, rawV] of Object.entries(process.env)) {
+    const v = rawV?.trim();
+    if (!v) continue;
+    if (suffixPattern.test(k)) return v;
+    if (valuePrefix && v.startsWith(valuePrefix)) return v;
+  }
+  return '';
+}
+
+export function isServerlessReadOnlyFs(): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.cwd().startsWith('/var/task')
+  );
+}
+
 function resolveDbUrl(): string {
-  const envUrl =
-    process.env.TURSO_DATABASE_URL?.trim() ||
-    process.env.LIBSQL_URL?.trim() ||
-    '';
+  const envUrl = findEnvByPattern(
+    ['TURSO_DATABASE_URL', 'LIBSQL_URL', 'DATABASE_URL'],
+    /(?:TURSO_DATABASE_URL|LIBSQL_URL)$/i,
+    'libsql://'
+  );
   if (envUrl) {
     if (envUrl.startsWith('file:')) {
+      if (isServerlessReadOnlyFs()) {
+        throw new Error(
+          'Chưa kết nối cơ sở dữ liệu đám mây Turso trên Vercel (TURSO_DATABASE_URL đang trỏ tới file cục bộ). Vui lòng vào thẻ Storage trên Vercel -> kết nối Turso rồi Redeploy.'
+        );
+      }
       const rel = envUrl.slice('file:'.length);
       const abs = path.isAbsolute(rel) ? rel : path.resolve(process.cwd(), rel);
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       return `file:${abs.replace(/\\/g, '/')}`;
     }
     return envUrl;
+  }
+
+  if (isServerlessReadOnlyFs()) {
+    throw new Error(
+      'Website trên Vercel chưa được kết nối cơ sở dữ liệu Turso. Thầy hãy vào Project trên Vercel -> thẻ Storage -> Browse Marketplace -> chọn Turso (gói Free) -> Connect to Project rồi bấm Redeploy.'
+    );
   }
 
   const defaultDir = path.resolve(process.cwd(), 'data');
@@ -30,7 +68,11 @@ function resolveDbUrl(): string {
 export function getRawClient(): Client {
   if (!_client) {
     const url = resolveDbUrl();
-    const authToken = process.env.TURSO_AUTH_TOKEN?.trim() || undefined;
+    const authToken =
+      findEnvByPattern(
+        ['TURSO_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN'],
+        /(?:TURSO_AUTH_TOKEN|LIBSQL_AUTH_TOKEN)$/i
+      ) || undefined;
     _client = createClient({
       url,
       authToken,
@@ -107,6 +149,12 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_exam_assets_version ON exam_assets(exam_version_id)`,
+  `CREATE TABLE IF NOT EXISTS exam_asset_blobs (
+    asset_id TEXT PRIMARY KEY,
+    data_base64 TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS exam_sections (
     id TEXT PRIMARY KEY,
     exam_version_id TEXT NOT NULL,
