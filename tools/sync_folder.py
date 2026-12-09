@@ -101,14 +101,20 @@ def choose_folder_interactive(default_root: Path) -> Path:
 
 def ensure_folder_structure(base_dir: Path) -> tuple[Path, Path, Path]:
     """
-    Nếu giáo viên chọn trực tiếp thư mục CHO_NHAP thì tạo DA_NHAP và LOI_CAN_XU_LY ngang hàng;
-    nếu chọn thư mục cha (ví dụ NGAN_HANG_DE) thì tạo đủ 3 thư mục con bên trong.
+    Nếu giáo viên chọn trực tiếp thư mục CHO_NHAP hoặc '2. De chuan hoa' thì theo dõi trực tiếp thư mục đó;
+    nếu chọn thư mục cha (ví dụ NGAN_HANG_DE) thì tạo đủ 3 thư mục con CHO_NHAP, DA_NHAP, LOI_CAN_XU_LY bên trong.
     """
-    if base_dir.name.upper() == "CHO_NHAP":
+    norm_name = base_dir.name.lower()
+    if norm_name == "cho_nhap":
         cho_nhap = base_dir
         parent = base_dir.parent
         da_nhap = parent / "DA_NHAP"
         loi_dir = parent / "LOI_CAN_XU_LY"
+    elif norm_name in ("2. de chuan hoa", "de chuan hoa"):
+        cho_nhap = base_dir
+        nhd_root = PROJECT_ROOT / "NGAN_HANG_DE"
+        da_nhap = nhd_root / "DA_NHAP"
+        loi_dir = nhd_root / "LOI_CAN_XU_LY"
     else:
         cho_nhap = base_dir / "CHO_NHAP"
         da_nhap = base_dir / "DA_NHAP"

@@ -1,6 +1,9 @@
 legacy_gform_plugin/
 Mau de/
 NGAN_HANG_DE/
+1. De/
+2. De chuan hoa/
 data/
 tools/.sync_state.json
+tools/.chuan_hoa_state.json
 tools/sync_config.local.json
