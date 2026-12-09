@@ -1,4 +1,23 @@
-export type ExamStatus = 'draft' | 'needs_review' | 'published' | 'archived';
+export type ExamStatus =
+  | 'uploading'
+  | 'processing'
+  | 'needs_review'
+  | 'draft'
+  | 'published'
+  | 'trashed'
+  | 'archived'
+  | 'failed';
+
+export type ContentCategory = 'regular' | 'periodic' | 'unclassified';
+
+export type PeriodicTerm = 'GKI' | 'CKI' | 'GKII' | 'CKII';
+
+export const PERIODIC_TERM_LABELS: Record<PeriodicTerm, string> = {
+  GKI: 'GKI — Giữa kỳ I',
+  CKI: 'CKI — Cuối kỳ I',
+  GKII: 'GKII — Giữa kỳ II',
+  CKII: 'CKII — Cuối kỳ II',
+};
 
 export type QuestionType =
   | 'multiple_choice'
@@ -96,6 +115,17 @@ export interface ParseWarning {
   assetId?: string;
 }
 
+export interface CurriculumChapter {
+  chapterNumber: number;
+  chapterName: string;
+  lessons: Array<{
+    lessonCode: string; // e.g. 'B1', 'B2', 'LTC'
+    lessonName: string;
+  }>;
+}
+
+export type CurriculumMap = Record<string, CurriculumChapter[]>;
+
 export interface SystemSettings {
   autoPublishOnCleanImport: boolean;
   defaultScoreReleaseMode: ScoreReleaseMode;
@@ -103,6 +133,15 @@ export interface SystemSettings {
   defaultEnableEssay: boolean;
   classList: string[];
   shortAnswerRules: ShortAnswerConfig;
+}
+
+export interface ExamClassification {
+  subject: string;
+  grade: string; // '6'..'12' or '' if unclassified
+  contentCategory: ContentCategory; // 'regular' | 'periodic' | 'unclassified'
+  periodicTerm: PeriodicTerm | null; // 'GKI' | 'CKI' | 'GKII' | 'CKII' | null
+  chapterName: string | null;
+  lessonName: string | null;
 }
 
 export interface ExamSummary {
@@ -113,8 +152,13 @@ export interface ExamSummary {
   grade: string;
   semester: string;
   topic: string;
+  contentCategory: ContentCategory;
+  periodicTerm: PeriodicTerm | null;
+  chapterName: string | null;
+  lessonName: string | null;
   durationMinutes: number;
   status: ExamStatus;
+  deletedAt: string | null;
   currentVersionId: string | null;
   activeVersionNumber: number;
   allowRetake: boolean;

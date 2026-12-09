@@ -1,7 +1,30 @@
+import { metric } from '@vercel/functions';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getTeacherSession } from '@/lib/auth';
-import { getDb, writeAuditLog } from '@/lib/db';
-import type { ContentBlock, ExamStatus, ParseWarning, ShortAnswerConfig } from '@/lib/types';
+import { getDb, upsertCurriculumEntry, writeAuditLog } from '@/lib/db';
+import {
+  PERIODIC_TERM_LABELS,
+  type ContentBlock,
+  type ContentCategory,
+  type ExamStatus,
+  type ParseWarning,
+  type PeriodicTerm,
+  type ShortAnswerConfig,
+} from '@/lib/types';
+
+function collectReferencedAssetIds(blocks: ContentBlock[], out: Set<string>) {
+  for (const b of blocks) {
+    if (b.type === 'image' && b.assetId) {
+      out.add(b.assetId);
+    } else if (b.type === 'formula' && b.assetId) {
+      out.add(b.assetId);
+    } else if (b.type === 'table') {
+      for (const r of b.rows) {
+        for (const c of r) collectReferencedAssetIds(c.blocks, out);
+      }
+    }
+  }
+}
 
 export async function GET(
   req: NextRequest,
@@ -26,7 +49,7 @@ export async function GET(
 
   const versionsRes = await db.execute({
     sql: `SELECT ev.*,
-                 (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.exam_version_id = ev.id AND ea.status != 'in_progress') AS attempt_count
+                 (SELECT COUNT(*) FROM exam_attempts ea WHERE ea.exam_version_id = ev.id) AS attempt_count
           FROM exam_versions ev
           WHERE ev.exam_id = ?
           ORDER BY ev.version_number DESC`,
@@ -81,8 +104,96 @@ export async function GET(
     versionsRes.rows.find((v) => String(v.id) === requestedVersionId) || versionsRes.rows[0];
 
   const unassignedAssets = assetsRes.rows.filter(
-    (a) => String(a.asset_type) === 'unassigned_image' && !a.linked_question_id && !a.linked_group_id
+    (a) =>
+      String(a.asset_type) === 'unassigned_image' &&
+      !a.linked_question_id &&
+      !a.linked_group_id
   );
+
+  // Server-side broken/missing image check across all blocks of this version
+  const referencedIds = new Set<string>();
+  const sections = sectionsRes.rows.map((s) => {
+    const sharedStemBlocks = JSON.parse(String(s.shared_stem_blocks_json || '[]')) as ContentBlock[];
+    collectReferencedAssetIds(sharedStemBlocks, referencedIds);
+    return {
+      id: String(s.id),
+      partLabel: String(s.part_label),
+      title: String(s.title),
+      instructions: s.instructions ? String(s.instructions) : '',
+      sharedStemBlocks,
+      scoringRule: String(s.scoring_rule),
+      pointsPerQuestion: Number(s.points_per_question),
+      totalPoints: Number(s.total_points),
+      orderIndex: Number(s.order_index),
+    };
+  });
+
+  const groups = groupsRes.rows.map((g) => {
+    const promptBlocks = JSON.parse(String(g.prompt_blocks_json || '[]')) as ContentBlock[];
+    collectReferencedAssetIds(promptBlocks, referencedIds);
+    return {
+      id: String(g.id),
+      sectionId: String(g.section_id),
+      title: g.title ? String(g.title) : '',
+      promptBlocks,
+      orderIndex: Number(g.order_index),
+    };
+  });
+
+  const questions = questionsRes.rows.map((q) => {
+    const stemBlocks = JSON.parse(String(q.stem_blocks_json || '[]')) as ContentBlock[];
+    const choices = JSON.parse(String(q.choices_json || '[]')) as Array<{
+      label: string;
+      blocks: ContentBlock[];
+    }>;
+    const statements = JSON.parse(String(q.statements_json || '[]')) as Array<{
+      label: string;
+      blocks: ContentBlock[];
+    }>;
+    const answerKey = (keyByQId.get(String(q.id)) || { rubricBlocks: [] }) as {
+      correctChoice?: string | null;
+      trueFalseKeys?: Record<string, boolean> | null;
+      acceptedShortAnswers?: string[] | null;
+      rubricBlocks: ContentBlock[];
+    };
+
+    collectReferencedAssetIds(stemBlocks, referencedIds);
+    for (const c of choices) collectReferencedAssetIds(c.blocks, referencedIds);
+    for (const st of statements) collectReferencedAssetIds(st.blocks, referencedIds);
+    collectReferencedAssetIds(answerKey.rubricBlocks || [], referencedIds);
+
+    return {
+      id: String(q.id),
+      sectionId: String(q.section_id),
+      groupId: q.group_id ? String(q.group_id) : null,
+      questionNumber: Number(q.question_number),
+      sectionQuestionNumber: Number(q.section_question_number),
+      questionLabel: String(q.question_label),
+      questionType: String(q.question_type),
+      points: Number(q.points),
+      orderIndex: Number(q.order_index),
+      isRequired: Number(q.is_required) === 1,
+      stemBlocks,
+      choices,
+      statements,
+      answerHint: q.answer_hint ? String(q.answer_hint) : null,
+      needsReview: Number(q.needs_review) === 1,
+      reviewNote: q.review_note ? String(q.review_note) : null,
+      answerKey,
+    };
+  });
+
+  let missingAssetIds: string[] = [];
+  if (referencedIds.size > 0) {
+    const idList = Array.from(referencedIds);
+    const placeholders = idList.map(() => '?').join(',');
+    const presentRes = await db.execute({
+      sql: `SELECT id FROM exam_assets WHERE id IN (${placeholders})`,
+      args: idList,
+    });
+    const presentSet = new Set(presentRes.rows.map((r) => String(r.id)));
+    missingAssetIds = idList.filter((aid) => !presentSet.has(aid));
+  }
 
   return NextResponse.json({
     exam: {
@@ -90,11 +201,18 @@ export async function GET(
       examCode: String(exam.exam_code),
       title: String(exam.title),
       subject: String(exam.subject),
-      grade: String(exam.grade),
+      grade: String(exam.grade || ''),
+      contentCategory: String(exam.content_category || 'unclassified') as ContentCategory,
+      periodicTerm: exam.periodic_term ? (String(exam.periodic_term) as PeriodicTerm) : null,
+      chapterName: exam.chapter_name ? String(exam.chapter_name) : null,
+      lessonName: exam.lesson_name ? String(exam.lesson_name) : null,
+      examInstructions: exam.exam_instructions ? String(exam.exam_instructions) : '',
       semester: String(exam.semester),
       topic: String(exam.topic),
       durationMinutes: Number(exam.duration_minutes),
-      status: String(exam.status),
+      status: String(exam.status) as ExamStatus,
+      previousStatus: exam.previous_status ? String(exam.previous_status) : null,
+      deletedAt: exam.deleted_at ? String(exam.deleted_at) : null,
       currentVersionId: exam.current_version_id ? String(exam.current_version_id) : null,
       activeVersionNumber: Number(exam.active_version_number || 1),
       allowRetake: Number(exam.allow_retake) === 1,
@@ -122,6 +240,7 @@ export async function GET(
       hasEssay: Number(activeVersionRow.has_essay) === 1,
       warnings: JSON.parse(String(activeVersionRow.parse_warnings_json || '[]')),
       isVisibleToStudents: Number(activeVersionRow.is_visible_to_students) === 1,
+      attemptCount: Number(activeVersionRow.attempt_count || 0),
       changeNote: activeVersionRow.change_note ? String(activeVersionRow.change_note) : null,
       createdAt: String(activeVersionRow.created_at),
     },
@@ -138,43 +257,10 @@ export async function GET(
       changeNote: v.change_note ? String(v.change_note) : null,
       createdAt: String(v.created_at),
     })),
-    sections: sectionsRes.rows.map((s) => ({
-      id: String(s.id),
-      partLabel: String(s.part_label),
-      title: String(s.title),
-      instructions: s.instructions ? String(s.instructions) : '',
-      sharedStemBlocks: JSON.parse(String(s.shared_stem_blocks_json || '[]')),
-      scoringRule: String(s.scoring_rule),
-      pointsPerQuestion: Number(s.points_per_question),
-      totalPoints: Number(s.total_points),
-      orderIndex: Number(s.order_index),
-    })),
-    groups: groupsRes.rows.map((g) => ({
-      id: String(g.id),
-      sectionId: String(g.section_id),
-      title: g.title ? String(g.title) : '',
-      promptBlocks: JSON.parse(String(g.prompt_blocks_json || '[]')),
-      orderIndex: Number(g.order_index),
-    })),
-    questions: questionsRes.rows.map((q) => ({
-      id: String(q.id),
-      sectionId: String(q.section_id),
-      groupId: q.group_id ? String(q.group_id) : null,
-      questionNumber: Number(q.question_number),
-      sectionQuestionNumber: Number(q.section_question_number),
-      questionLabel: String(q.question_label),
-      questionType: String(q.question_type),
-      points: Number(q.points),
-      orderIndex: Number(q.order_index),
-      isRequired: Number(q.is_required) === 1,
-      stemBlocks: JSON.parse(String(q.stem_blocks_json || '[]')),
-      choices: JSON.parse(String(q.choices_json || '[]')),
-      statements: JSON.parse(String(q.statements_json || '[]')),
-      answerHint: q.answer_hint ? String(q.answer_hint) : null,
-      needsReview: Number(q.needs_review) === 1,
-      reviewNote: q.review_note ? String(q.review_note) : null,
-      answerKey: keyByQId.get(String(q.id)) || { rubricBlocks: [] },
-    })),
+    sections,
+    groups,
+    questions,
+    missingAssetIds,
     unassignedAssets: unassignedAssets.map((a) => ({
       id: String(a.id),
       originalName: String(a.original_name),
@@ -206,6 +292,49 @@ export async function PATCH(
   }
   const exam = examRes.rows[0];
 
+  // Helper: check if version has missing image references before publishing
+  const verifyVersionAssetsIntact = async (versionId: string): Promise<string[]> => {
+    const [sRes, gRes, qRes] = await Promise.all([
+      db.execute({
+        sql: `SELECT shared_stem_blocks_json FROM exam_sections WHERE exam_version_id = ?`,
+        args: [versionId],
+      }),
+      db.execute({
+        sql: `SELECT prompt_blocks_json FROM exam_question_groups WHERE exam_version_id = ?`,
+        args: [versionId],
+      }),
+      db.execute({
+        sql: `SELECT stem_blocks_json, choices_json, statements_json FROM exam_questions WHERE exam_version_id = ?`,
+        args: [versionId],
+      }),
+    ]);
+    const refs = new Set<string>();
+    for (const r of sRes.rows) {
+      collectReferencedAssetIds(JSON.parse(String(r.shared_stem_blocks_json || '[]')), refs);
+    }
+    for (const r of gRes.rows) {
+      collectReferencedAssetIds(JSON.parse(String(r.prompt_blocks_json || '[]')), refs);
+    }
+    for (const r of qRes.rows) {
+      collectReferencedAssetIds(JSON.parse(String(r.stem_blocks_json || '[]')), refs);
+      for (const c of JSON.parse(String(r.choices_json || '[]')) as Array<{ blocks: ContentBlock[] }>) {
+        collectReferencedAssetIds(c.blocks || [], refs);
+      }
+      for (const s of JSON.parse(String(r.statements_json || '[]')) as Array<{ blocks: ContentBlock[] }>) {
+        collectReferencedAssetIds(s.blocks || [], refs);
+      }
+    }
+    if (refs.size === 0) return [];
+    const ids = Array.from(refs);
+    const placeholders = ids.map(() => '?').join(',');
+    const found = await db.execute({
+      sql: `SELECT id FROM exam_assets WHERE id IN (${placeholders})`,
+      args: ids,
+    });
+    const foundSet = new Set(found.rows.map((x) => String(x.id)));
+    return ids.filter((aid) => !foundSet.has(aid));
+  };
+
   // Action 1: Switch / Rollback active version (Section 7)
   if (body.action === 'switch_version') {
     const versionId = String(body.versionId || '');
@@ -229,6 +358,7 @@ export async function PATCH(
       targetId: id,
       summary: `Chuyển phiên bản đang dùng của đề "${exam.title}" sang v${ver.version_number}`,
     });
+    metric('exams.admin_updated', 1, { action: 'switch_version' });
     return NextResponse.json({ ok: true });
   }
 
@@ -270,7 +400,6 @@ export async function PATCH(
       args: [questionId, assetId],
     });
 
-    // Clear UNASSIGNED_IMAGE warning for this assetId on version
     const verId = String(qRow.exam_version_id);
     const vRes = await db.execute({
       sql: `SELECT parse_warnings_json FROM exam_versions WHERE id = ?`,
@@ -294,6 +423,7 @@ export async function PATCH(
       targetId: id,
       summary: `Gắn hình minh họa vào ${qRow.question_label} của đề "${exam.title}"`,
     });
+    metric('exams.admin_updated', 1, { action: 'link_asset' });
     return NextResponse.json({ ok: true });
   }
 
@@ -334,19 +464,30 @@ export async function PATCH(
       targetId: questionId,
       summary: `Giáo viên xác nhận đáp án câu hỏi trong đề "${exam.title}"`,
     });
+    metric('exams.admin_updated', 1, { action: 'verify_key' });
     return NextResponse.json({ ok: true });
   }
 
-  // Action 5: Acknowledge & clear version review warnings after teacher inspection
+  // Action 5: Acknowledge & clear version review warnings after teacher inspection & pre-publish image check
   if (body.action === 'approve_review_and_publish') {
     const versionId = String(body.versionId || exam.current_version_id || '');
+    const missing = await verifyVersionAssetsIntact(versionId);
+    if (missing.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Không thể công khai đề vì còn ${missing.length} hình vẽ bị thiếu hoặc hỏng dữ liệu. Vui lòng mở "Sửa câu hỏi" để tải ảnh thay thế trước khi công khai.`,
+        },
+        { status: 400 }
+      );
+    }
+
     await db.execute({
       sql: `UPDATE exam_questions SET needs_review = 0 WHERE exam_version_id = ?`,
       args: [versionId],
     });
     await db.execute({
-      sql: `UPDATE exams SET status = 'published', updated_at = ? WHERE id = ?`,
-      args: [now, id],
+      sql: `UPDATE exams SET current_version_id = ?, status = 'published', deleted_at = NULL, updated_at = ? WHERE id = ?`,
+      args: [versionId, now, id],
     });
     await writeAuditLog({
       action: 'publish_exam',
@@ -356,15 +497,81 @@ export async function PATCH(
       targetId: id,
       summary: `Giáo viên đã kiểm tra và công khai đề "${exam.title}"`,
     });
+    metric('exams.admin_updated', 1, { action: 'publish' });
     return NextResponse.json({ ok: true });
   }
 
-  // Standard Metadata & Configuration Update (does NOT alter question content!)
+  // Standard Metadata & Classification Update
   const nextTitle = body.title !== undefined ? String(body.title).trim() : String(exam.title);
-  const nextGrade = body.grade !== undefined ? String(body.grade).trim() : String(exam.grade);
-  const nextSemester =
+  const nextGrade = body.grade !== undefined ? String(body.grade).trim() : String(exam.grade || '');
+  const nextCategory: ContentCategory =
+    body.contentCategory !== undefined
+      ? (String(body.contentCategory) as ContentCategory)
+      : (String(exam.content_category || 'unclassified') as ContentCategory);
+  const nextPeriodicTerm: PeriodicTerm | null =
+    nextCategory === 'periodic'
+      ? body.periodicTerm !== undefined
+        ? body.periodicTerm
+          ? (String(body.periodicTerm) as PeriodicTerm)
+          : null
+        : exam.periodic_term
+        ? (String(exam.periodic_term) as PeriodicTerm)
+        : null
+      : null;
+  const nextChapterName: string | null =
+    nextCategory === 'regular'
+      ? body.chapterName !== undefined
+        ? body.chapterName
+          ? String(body.chapterName).trim()
+          : null
+        : exam.chapter_name
+        ? String(exam.chapter_name)
+        : null
+      : null;
+  const nextLessonName: string | null =
+    nextCategory === 'regular'
+      ? body.lessonName !== undefined
+        ? body.lessonName
+          ? String(body.lessonName).trim()
+          : null
+        : exam.lesson_name
+        ? String(exam.lesson_name)
+        : null
+      : null;
+  const nextExamInstructions: string | null =
+    body.examInstructions !== undefined
+      ? body.examInstructions
+        ? String(body.examInstructions).trim()
+        : null
+      : exam.exam_instructions
+      ? String(exam.exam_instructions)
+      : null;
+
+  let nextSemester =
     body.semester !== undefined ? String(body.semester).trim() : String(exam.semester);
-  const nextTopic = body.topic !== undefined ? String(body.topic).trim() : String(exam.topic);
+  let nextTopic =
+    body.topic !== undefined ? String(body.topic).trim() : String(exam.topic);
+
+  if (body.contentCategory !== undefined || body.periodicTerm !== undefined || body.chapterName !== undefined || body.lessonName !== undefined) {
+    if (nextCategory === 'periodic' && nextPeriodicTerm) {
+      nextSemester = PERIODIC_TERM_LABELS[nextPeriodicTerm];
+      nextTopic = PERIODIC_TERM_LABELS[nextPeriodicTerm];
+    } else if (nextCategory === 'regular') {
+      nextSemester = 'Ôn tập thường xuyên';
+      nextTopic = nextLessonName || nextChapterName || 'Ôn tập thường xuyên';
+      if (nextGrade && nextChapterName) {
+        await upsertCurriculumEntry({
+          grade: nextGrade,
+          chapterName: nextChapterName,
+          lessonName: nextLessonName,
+        });
+      }
+    } else {
+      nextSemester = 'Chưa phân loại';
+      nextTopic = 'Chưa phân loại';
+    }
+  }
+
   const nextDuration =
     body.durationMinutes !== undefined
       ? Math.max(5, Math.min(300, Number(body.durationMinutes)))
@@ -373,6 +580,20 @@ export async function PATCH(
     body.status !== undefined
       ? (String(body.status) as ExamStatus)
       : (String(exam.status) as ExamStatus);
+
+  // Block silent publish if active version has broken image references
+  if (nextStatus === 'published' && exam.current_version_id) {
+    const missing = await verifyVersionAssetsIntact(String(exam.current_version_id));
+    if (missing.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Không thể chuyển sang trạng thái "Đã công khai" vì còn ${missing.length} hình vẽ bị lỗi/thiếu tệp. Vui lòng sửa hình trước.`,
+        },
+        { status: 400 }
+      );
+    }
+  }
+
   const nextAllowRetake =
     body.allowRetake !== undefined
       ? Boolean(body.allowRetake)
@@ -404,20 +625,41 @@ export async function PATCH(
       ? JSON.stringify(body.shortAnswerConfig as ShortAnswerConfig)
       : String(exam.short_answer_config_json);
 
+  const prevStatusForTrash =
+    nextStatus === 'trashed' && String(exam.status) !== 'trashed'
+      ? String(exam.status)
+      : exam.previous_status
+      ? String(exam.previous_status)
+      : null;
+  const deletedAtVal =
+    nextStatus === 'trashed'
+      ? exam.deleted_at
+        ? String(exam.deleted_at)
+        : now
+      : null;
+
   await db.execute({
     sql: `UPDATE exams
-          SET title = ?, grade = ?, semester = ?, topic = ?, duration_minutes = ?,
-              status = ?, allow_retake = ?, enable_essay = ?, score_release_mode = ?,
-              scores_released = ?, open_at = ?, close_at = ?, short_answer_config_json = ?,
+          SET title = ?, grade = ?, content_category = ?, periodic_term = ?, chapter_name = ?, lesson_name = ?,
+              exam_instructions = ?, semester = ?, topic = ?, duration_minutes = ?,
+              status = ?, previous_status = ?, deleted_at = ?, allow_retake = ?, enable_essay = ?,
+              score_release_mode = ?, scores_released = ?, open_at = ?, close_at = ?, short_answer_config_json = ?,
               updated_at = ?
           WHERE id = ?`,
     args: [
       nextTitle,
       nextGrade,
+      nextCategory,
+      nextPeriodicTerm,
+      nextChapterName,
+      nextLessonName,
+      nextExamInstructions,
       nextSemester,
       nextTopic,
       nextDuration,
       nextStatus,
+      prevStatusForTrash,
+      deletedAtVal,
       nextAllowRetake,
       nextEnableEssay,
       nextReleaseMode,
@@ -439,5 +681,6 @@ export async function PATCH(
     summary: `Cập nhật thông tin đề "${nextTitle}" (Trạng thái: ${nextStatus})`,
   });
 
+  metric('exams.admin_updated', 1, { action: 'metadata' });
   return NextResponse.json({ ok: true });
 }

@@ -19,13 +19,16 @@ export async function GET(
   }
 
   const asset = res.rows[0];
+  const assetType = String(asset.asset_type || '');
   const accessLevel = String(asset.access_level || 'public_exam');
 
-  if (accessLevel === 'teacher_only') {
+  // Only raw source Word documents (.docx) are strictly locked to teacher session;
+  // question_image, formula_image, and rubric_image (whose UUIDs are only exposed post-submit) are readable on student devices.
+  if (assetType === 'source_docx' || (accessLevel === 'teacher_only' && assetType !== 'rubric_image')) {
     const teacher = await getTeacherSession();
     if (!teacher) {
       return NextResponse.json(
-        { error: 'Tài nguyên này chỉ dành cho giáo viên.' },
+        { error: 'Tài nguyên file nguồn chỉ dành cho giáo viên.' },
         { status: 403 }
       );
     }
@@ -45,23 +48,24 @@ export async function GET(
 
   if (!loaded) {
     return NextResponse.json(
-      { error: 'Tệp tài nguyên không tồn tại trong kho lưu trữ.' },
+      { error: 'Tệp hình ảnh/tài nguyên không tồn tại trong kho lưu trữ.' },
       { status: 404 }
     );
   }
 
   const headers = new Headers();
   headers.set('Content-Type', String(asset.mime_type || 'application/octet-stream'));
+  headers.set('X-Content-Type-Options', 'nosniff');
   headers.set('ETag', etag);
   headers.set(
     'Cache-Control',
-    accessLevel === 'teacher_only'
+    assetType === 'source_docx'
       ? 'private, max-age=300'
       : 'public, max-age=31536000, immutable'
   );
 
   const wantDownload = req.nextUrl.searchParams.get('download') === '1';
-  if (wantDownload || String(asset.asset_type) === 'source_docx') {
+  if (wantDownload || assetType === 'source_docx') {
     const encodedName = encodeURIComponent(String(asset.original_name || 'de-toan.docx'));
     headers.set(
       'Content-Disposition',
@@ -70,6 +74,7 @@ export async function GET(
   }
 
   if (Buffer.isBuffer(loaded.data)) {
+    headers.set('Content-Length', String(loaded.data.byteLength));
     return new NextResponse(new Uint8Array(loaded.data), {
       status: 200,
       headers,

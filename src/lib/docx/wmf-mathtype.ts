@@ -5,16 +5,11 @@ export interface ExtractedMathResult {
   isValidKatex: boolean;
   svgFallback: Buffer | null;
   needsReview: boolean;
-  sourceKind: 'wmf_tex_comment' | 'ole_mtef' | 'wmf_svg_fallback' | 'unreadable';
+  sourceKind: 'wmf_tex_comment' | 'wmf_mtef' | 'ole_mtef' | 'wmf_svg_fallback' | 'unreadable';
 }
 
-/**
- * Unwraps redundant outer curly braces `{...}` produced by MathType TeX translator
- * ONLY when the opening `{` at index 0 matches the closing `}` at the last index.
- */
 export function normalizeMathTypeLatex(raw: string): string {
   let s = raw.replace(/\r\n?/g, '\n').trim();
-  // Strip outer $...$ if present
   if (s.startsWith('$$') && s.endsWith('$$') && s.length > 4) {
     s = s.slice(2, -2).trim();
   } else if (s.startsWith('\\[') && s.endsWith('\\]') && s.length > 4) {
@@ -25,14 +20,13 @@ export function normalizeMathTypeLatex(raw: string): string {
     s = s.slice(1, -1).trim();
   }
 
-  // Unwrap balanced outer { ... }
   while (s.startsWith('{') && s.endsWith('}')) {
     let depth = 0;
     let balancedUntilEnd = true;
     for (let i = 0; i < s.length; i++) {
       const ch = s[i];
       if (ch === '\\') {
-        i++; // skip escaped char
+        i++;
         continue;
       }
       if (ch === '{') depth++;
@@ -51,7 +45,6 @@ export function normalizeMathTypeLatex(raw: string): string {
     }
   }
 
-  // Normalize MathType-specific macros that KaTeX expects in standard LaTeX form
   s = s
     .replace(/\\operatorname\{([^{}]+)\}/g, '\\text{$1}')
     .replace(/\\overset\{\\frown\}\{([^{}]+)\}/g, '\\widehat{$1}')
@@ -75,19 +68,12 @@ export function validateKatexLatex(latex: string, displayMode = false): boolean 
   }
 }
 
-/**
- * Extracts MathType's embedded TeX Input Language comment from a WMF buffer.
- * Handles BOTH multi-record AppsMFCC chunks (for long equations > 2KB) AND direct byte scan.
- */
-export function extractTexFromWmfBuffer(wmf: Buffer): string | null {
-  // 1. Reassemble AppsMFCC chunks across WMF META_ESCAPE (0x0626) MFCOMMENT (0x000F) records
+function collectAppsMfccStreams(wmf: Buffer): Map<string, Buffer> {
   const chunksBySig = new Map<string, Buffer[]>();
   let offset = 0;
-  // Skip Aldus Placeable Metafile header (22 bytes) if magic == 0x9AC6CDD7
   if (wmf.length >= 22 && wmf.readUInt32LE(0) === 0x9ac6cdd7) {
     offset = 22;
   }
-  // Skip Standard 18-byte WMF header
   if (offset + 18 <= wmf.length) {
     const headerSizeWords = wmf.readUInt16LE(offset + 2);
     const headerBytes = headerSizeWords * 2;
@@ -100,12 +86,9 @@ export function extractTexFromWmfBuffer(wmf: Buffer): string | null {
     const sizeWords = wmf.readUInt32LE(offset);
     const func = wmf.readUInt16LE(offset + 4);
     const byteLen = sizeWords * 2;
-    if (sizeWords < 3 || byteLen <= 0 || offset + byteLen > wmf.length) {
-      break;
-    }
-    if (func === 0x0000) break; // META_EOF
+    if (sizeWords < 3 || byteLen <= 0 || offset + byteLen > wmf.length) break;
+    if (func === 0x0000) break;
 
-    // META_ESCAPE = 0x0626, MFCOMMENT = 0x000F
     if (func === 0x0626 && offset + 10 <= wmf.length) {
       const escType = wmf.readUInt16LE(offset + 6);
       const commentLen = wmf.readUInt16LE(offset + 8);
@@ -115,7 +98,6 @@ export function extractTexFromWmfBuffer(wmf: Buffer): string | null {
           commentBuf.length > 18 &&
           commentBuf.subarray(0, 8).toString('ascii') === 'AppsMFCC'
         ) {
-          // AppsMFCC(8) + ver(uint16=1) + totalLen(uint32LE) + dataLen(uint32LE) + null-terminated signature + payload
           const dataLen = commentBuf.readUInt32LE(14);
           const zeroPos = commentBuf.indexOf(0x00, 18);
           if (zeroPos !== -1 && zeroPos + 1 + dataLen <= commentBuf.length) {
@@ -131,14 +113,36 @@ export function extractTexFromWmfBuffer(wmf: Buffer): string | null {
     offset += byteLen;
   }
 
-  for (const [, parts] of chunksBySig) {
-    const combined = Buffer.concat(parts);
+  const out = new Map<string, Buffer>();
+  for (const [sig, parts] of chunksBySig) {
+    out.set(sig, Buffer.concat(parts));
+  }
+  return out;
+}
+
+export function extractTexFromWmfBuffer(wmf: Buffer): string | null {
+  const streams = collectAppsMfccStreams(wmf);
+  for (const [, combined] of streams) {
     const tex = scanTexLanguageMarker(combined);
     if (tex) return tex;
   }
-
-  // 2. Direct fallback scan on raw WMF bytes
   return scanTexLanguageMarker(wmf);
+}
+
+export function extractMtefLatexFromWmfBuffer(wmf: Buffer): string | null {
+  const streams = collectAppsMfccStreams(wmf);
+  for (const [sig, combined] of streams) {
+    if (sig.includes('Design Science') || sig.includes('DSMT')) {
+      const decoded = decodeMtefV5ToLatex(combined);
+      if (decoded) return decoded;
+    }
+  }
+  // Also search for MTEF v5 header 0x05 0x01 0x00 ... "DSMT"
+  const dsmtPos = wmf.indexOf(Buffer.from('DSMT', 'ascii'));
+  if (dsmtPos >= 5 && wmf[dsmtPos - 5] === 0x05) {
+    return decodeMtefV5ToLatex(wmf.subarray(dsmtPos - 5));
+  }
+  return null;
 }
 
 function scanTexLanguageMarker(buf: Buffer): string | null {
@@ -153,10 +157,6 @@ function scanTexLanguageMarker(buf: Buffer): string | null {
   return normalizeMathTypeLatex(rawTex);
 }
 
-/**
- * Reads the "Equation Native" stream from an OLE2 Compound File Binary (`oleObject*.bin`)
- * and decodes MTEF v5 records for equations created without TeX translator comments.
- */
 export function extractLatexFromOleMtefBuffer(oleBuf: Buffer): string | null {
   if (
     oleBuf.length < 512 ||
@@ -166,7 +166,6 @@ export function extractLatexFromOleMtefBuffer(oleBuf: Buffer): string | null {
     return null;
   }
 
-  // Check if TeX Input Language happens to appear in OLE stream
   const directTex = scanTexLanguageMarker(oleBuf);
   if (directTex) return directTex;
 
@@ -181,7 +180,6 @@ export function extractLatexFromOleMtefBuffer(oleBuf: Buffer): string | null {
 
     const sectorOffset = (secId: number) => (secId + 1) * sectorSize;
 
-    // Read FAT sectors from DIFAT in header (up to 109 FAT sectors — plenty for equation OLE files)
     const fat: number[] = [];
     for (let i = 0; i < 109; i++) {
       const fatSecId = oleBuf.readInt32LE(76 + i * 4);
@@ -255,7 +253,6 @@ export function extractLatexFromOleMtefBuffer(oleBuf: Buffer): string | null {
       eqStream = readChain(eqStartSec, eqSize);
     }
 
-    // EQNOLEFILEHDR is 28 bytes (cbHdr uint16 at offset 0, usually 0x001C = 28)
     const cbHdr = eqStream.readUInt16LE(0);
     if (cbHdr < 4 || cbHdr >= eqStream.length) return null;
     const mtef = eqStream.subarray(cbHdr);
@@ -278,7 +275,7 @@ const UNICODE_MATH_MAP: Record<number, string> = {
   0x221e: '\\infty ',
   0x22c5: '\\cdot ',
   0x00b7: '\\cdot ',
-  0x22EE: '\\vdots ',
+  0x22ee: '\\vdots ',
   0x21d2: '\\Rightarrow ',
   0x21d4: '\\Leftrightarrow ',
   0x2192: '\\rightarrow ',
@@ -301,16 +298,19 @@ const UNICODE_MATH_MAP: Record<number, string> = {
   0x0394: '\\Delta ',
 };
 
-function decodeMtefV5ToLatex(mtef: Buffer): string | null {
-  // MTEF v5 header: version(5), platform, product, prodVer, prodSubVer, appKey\0, eqOpts
+/**
+ * Full MTEF v5 Binary Specification Decoder:
+ * In MTEF v5, record tags are full bytes (0..19), and options are a dedicated byte
+ * following records 1..6 (LINE, CHAR, TMPL, PILE, MATRIX, EMBELL) and 16, 18.
+ */
+export function decodeMtefV5ToLatex(mtef: Buffer): string | null {
   if (mtef.length < 8 || mtef[0] !== 5) return null;
   let pos = 5;
-  // null-terminated application key (e.g. "DSMT7\0")
   const zero = mtef.indexOf(0x00, pos);
   if (zero === -1) return null;
   pos = zero + 1;
   if (pos >= mtef.length) return null;
-  pos += 1; // equation options byte
+  pos += 1; // equation options byte (inline/display)
 
   const readNudge = () => {
     if (pos + 2 > mtef.length) return;
@@ -343,20 +343,38 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
     return s;
   };
 
-  let unknownEncountered = false;
+  const skipEqnPrefsNibbleArray = (count: number) => {
+    let nibblePos = 0;
+    const readNibble = (): number => {
+      const byteOffset = pos + (nibblePos >> 1);
+      if (byteOffset >= mtef.length) return 0x0f;
+      const b = mtef[byteOffset];
+      const nib = (nibblePos & 1) === 0 ? (b >> 4) & 0x0f : b & 0x0f;
+      nibblePos++;
+      return nib;
+    };
+    for (let i = 0; i < count; i++) {
+      let guard = 0;
+      while (guard < 64) {
+        const nib = readNibble();
+        guard++;
+        if (nib === 0x0f) break;
+      }
+    }
+    pos += (nibblePos + 1) >> 1;
+  };
 
   const parseObjectList = (): string[] => {
     const items: string[] = [];
     while (pos < mtef.length) {
-      const rawTag = mtef[pos++];
-      if (rawTag === 0) break; // END
-      const recType = rawTag & 0x0f;
-      const opts = (rawTag & 0xf0) >> 4;
+      const recType = mtef[pos++];
+      if (recType === 0) break; // END
 
-      if (recType >= 10 && recType <= 14) {
-        // FULL / SUB / SUB2 / SYM / SUBSYM size records (no payload)
+      // Size records: 10=FULL, 11=SUB, 12=SUB2, 13=SYM, 14=SUBSYM, 15=FULL_ALT
+      if (recType >= 10 && recType <= 15) {
         continue;
       }
+
       if (recType === 9) {
         // SIZE
         if (pos < mtef.length) {
@@ -366,44 +384,76 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
         }
         continue;
       }
-      if (recType === 15) {
-        // FONT_DEF: encDefIndex + null-terminated name
+
+      if (recType === 19) {
+        // ENCODING_DEF
+        readNullStr();
+        continue;
+      }
+
+      if (recType === 17) {
+        // FONT_DEF: enc_def_index + null-terminated name
         readUnsignedInt();
         readNullStr();
         continue;
       }
-      if (recType === 17) {
-        // ENCODING_DEF: null-terminated name
-        readNullStr();
-        continue;
-      }
+
       if (recType === 18) {
-        // COLOR_DEF
-        if (opts & 0x01) pos += 6;
-        else pos += 6;
-        if (opts & 0x04) readNullStr();
+        // EQN_PREFS: options(1), sizes array, spaces array, styles array
+        if (pos >= mtef.length) break;
+        pos++; // options
+        const sizesCount = pos < mtef.length ? mtef[pos++] : 0;
+        skipEqnPrefsNibbleArray(sizesCount);
+        const spacesCount = pos < mtef.length ? mtef[pos++] : 0;
+        skipEqnPrefsNibbleArray(spacesCount);
+        const stylesCount = pos < mtef.length ? mtef[pos++] : 0;
+        for (let i = 0; i < stylesCount && pos < mtef.length; i++) {
+          const fontIdx = readUnsignedInt();
+          if (fontIdx !== 0 && pos < mtef.length) {
+            pos++; // char style byte
+          }
+        }
         continue;
       }
+
+      if (recType === 16) {
+        // COLOR_DEF: options(1), RGB(6 bytes = 3 uint16), [CMYK 8 bytes if opt & 1], [name\0 if opt & 4]
+        const cOpts = pos < mtef.length ? mtef[pos++] : 0;
+        pos += cOpts & 0x01 ? 14 : 6;
+        if (cOpts & 0x02) pos += 2;
+        if (cOpts & 0x04) readNullStr();
+        continue;
+      }
+
       if (recType === 8) {
         // FONT_STYLE_DEF
-        pos += 2;
+        readUnsignedInt();
+        if (pos < mtef.length) pos++;
+        continue;
+      }
+
+      if (recType === 7) {
+        // RULER
+        const nStops = pos < mtef.length ? mtef[pos++] : 0;
+        pos += nStops * 3;
         continue;
       }
 
       if (recType === 1) {
-        // LINE
+        // LINE: options byte!
+        const opts = pos < mtef.length ? mtef[pos++] : 0;
         if (opts & 0x08) readNudge();
         if (opts & 0x04) pos += 2; // lineSpacing
         if (opts & 0x02) {
-          // RULER record follows
-          if (pos < mtef.length && (mtef[pos] & 0x0f) === 7) {
+          // RULER record embedded
+          if (pos < mtef.length && mtef[pos] === 7) {
             pos++;
             const nStops = pos < mtef.length ? mtef[pos++] : 0;
             pos += nStops * 3;
           }
         }
         if (opts & 0x01) {
-          // mtefOPT_LINE_NULL (empty slot!)
+          // mtefOPT_LINE_NULL
           items.push('');
         } else {
           const children = parseObjectList();
@@ -413,9 +463,10 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
       }
 
       if (recType === 2) {
-        // CHAR
+        // CHAR: options byte!
+        const opts = pos < mtef.length ? mtef[pos++] : 0;
         if (opts & 0x08) readNudge();
-        readUnsignedInt(); // typeface (biased)
+        readUnsignedInt(); // typeface (biased by 128)
         let mtCode = 0;
         if (!(opts & 0x02)) {
           if (pos + 2 <= mtef.length) {
@@ -424,12 +475,12 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
           }
         }
         if (opts & 0x04) {
-          // 16-bit font position
-          pos += 2;
-        } else if (opts & 0x10) {
-          // 8-bit font position
-          pos += 1;
+          pos += 1; // mtefOPT_CHAR_ENC_CHAR_8 (8-bit font position)
         }
+        if (opts & 0x10) {
+          pos += 2; // mtefOPT_CHAR_ENC_CHAR_16 (16-bit font position)
+        }
+
         let chStr = '';
         if (UNICODE_MATH_MAP[mtCode]) {
           chStr = UNICODE_MATH_MAP[mtCode];
@@ -444,7 +495,7 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
           // EMBELL list follows CHAR
           const embells = parseObjectList();
           for (const emb of embells) {
-            chStr = `${emb}{${chStr}}`;
+            if (emb) chStr = `${emb}{${chStr}}`;
           }
         }
         items.push(chStr);
@@ -453,6 +504,7 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
 
       if (recType === 6) {
         // EMBELL
+        const opts = pos < mtef.length ? mtef[pos++] : 0;
         if (opts & 0x08) readNudge();
         const embType = pos < mtef.length ? mtef[pos++] : 0;
         if (embType === 8) items.push('\\vec');
@@ -464,10 +516,10 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
       }
 
       if (recType === 3) {
-        // TMPL (Template: fractions, roots, fences, scripts, sums...)
+        // TMPL
+        const opts = pos < mtef.length ? mtef[pos++] : 0;
         if (opts & 0x08) readNudge();
         const selector = pos < mtef.length ? mtef[pos++] : 0;
-        // variation: 1 or 2 bytes (if bit 0x80 set on first byte, 2 bytes)
         let variation = 0;
         if (pos < mtef.length) {
           const v1 = mtef[pos++];
@@ -478,7 +530,7 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
             variation = v1;
           }
         }
-        if (pos < mtef.length) pos++; // template-specific options
+        if (pos < mtef.length) pos++; // template options
 
         const subObjs = parseObjectList();
         const s0 = subObjs[0] ?? '';
@@ -486,79 +538,66 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
         const s2 = subObjs[2] ?? '';
 
         if (selector === 11) {
-          // tmFRACT
           items.push(`\\dfrac{${s0}}{${s1}}`);
         } else if (selector === 10) {
-          // tmROOT: variation 0 = sqrt, 1 = nth root (slot 0 = radicand, slot 1 = degree)
           if (variation === 1 && s1) items.push(`\\sqrt[${s1}]{${s0}}`);
           else items.push(`\\sqrt{${s0}}`);
         } else if (selector === 27) {
-          // tmSUB
           items.push(`_{${s0}}`);
         } else if (selector === 28) {
-          // tmSUP
           items.push(`^{${s0}}`);
         } else if (selector === 29) {
-          // tmSUBSUP (slot 0 = sub, slot 1 = sup)
           items.push(`_{${s0}}^{${s1}}`);
         } else if (selector === 1) {
-          // tmPAREN
           items.push(`\\left(${s0}\\right)`);
         } else if (selector === 2) {
-          // tmBRACE
           if (variation === 0x0001) items.push(`\\left\\{${s0}\\right.`);
           else items.push(`\\left\\{${s0}\\right\\}`);
         } else if (selector === 3) {
-          // tmBRACK
           items.push(`\\left[${s0}\\right]`);
         } else if (selector === 4) {
-          // tmBAR
           items.push(`\\left|${s0}\\right|`);
-        } else if (selector === 0) {
-          // tmANGLE
+        } else if (selector === 5) {
+          // tmFLOOR / tmCEIL / angle brackets
+          items.push(`\\left(${s0}\\right)`);
+        } else if (selector === 0 || selector === 32 || selector === 36) {
           items.push(`\\widehat{${s0}}`);
         } else if (selector === 13 || selector === 24) {
-          // tmOBAR / overbar
           items.push(`\\overline{${s0}}`);
         } else if (selector === 31 || selector === 33) {
-          // tmVEC / arrow
           items.push(`\\overrightarrow{${s0}}`);
-        } else if (selector === 32 || selector === 36) {
-          // tmHAT / arc
-          items.push(`\\widehat{${s0}}`);
         } else if (selector === 21) {
-          // tmSUM
           items.push(`\\sum_{${s1}}^{${s2}}{${s0}}`);
         } else if (selector === 15) {
-          // tmINTEG
           items.push(`\\int_{${s1}}^{${s2}}{${s0}}`);
         } else {
-          unknownEncountered = true;
           items.push(subObjs.filter(Boolean).join(' '));
         }
         continue;
       }
 
       if (recType === 4) {
-        // PILE (multi-line stack / system of equations)
+        // PILE
+        const opts = pos < mtef.length ? mtef[pos++] : 0;
         if (opts & 0x08) readNudge();
         pos += 2; // halign, valign
         if (opts & 0x02) {
-          if (pos < mtef.length && (mtef[pos] & 0x0f) === 7) {
+          if (pos < mtef.length && mtef[pos] === 7) {
             pos++;
             const nStops = pos < mtef.length ? mtef[pos++] : 0;
             pos += nStops * 3;
           }
         }
-        const rows = parseObjectList();
-        items.push(`\\begin{array}{l}${rows.join(' \\\\ ')}\\end{array}`);
+        const rows = parseObjectList().filter((r) => r.trim().length > 0);
+        items.push(rows.length > 1 ? `\\begin{array}{l}${rows.join(' \\\\ ')}\\end{array}` : (rows[0] || ''));
         continue;
       }
 
       if (recType === 5) {
         // MATRIX
+        const opts = pos < mtef.length ? mtef[pos++] : 0;
         if (opts & 0x08) readNudge();
-        pos += 3; // valign, h_just, v_just
+        pos += 3;
         const rows = pos < mtef.length ? mtef[pos++] : 1;
         const cols = pos < mtef.length ? mtef[pos++] : 1;
         pos += Math.ceil((rows + 1) / 4) + Math.ceil((cols + 1) / 4);
@@ -571,21 +610,20 @@ function decodeMtefV5ToLatex(mtef: Buffer): string | null {
         continue;
       }
 
-      // Unhandled record type -> bail cleanly without corrupting
-      unknownEncountered = true;
+      // Unknown tag -> stop safely
       break;
     }
     return items;
   };
 
   const out = parseObjectList().join('').trim();
-  if (!out || unknownEncountered) return null;
+  if (!out) return null;
   return normalizeMathTypeLatex(out);
 }
 
 /**
- * Pure-TS lightweight WMF vector/text-to-SVG converter so legacy .wmf figures/formulas
- * can still be previewed in modern browsers when no PNG/LaTeX representation exists.
+ * Pure-TS WMF vector/text-to-SVG converter honoring META_SETTEXTALIGN (TA_UPDATECP)
+ * so legacy .wmf figures and formulas position text accurately at (curX, curY).
  */
 export function convertWmfToSvg(wmf: Buffer): Buffer | null {
   try {
@@ -612,6 +650,7 @@ export function convertWmfToSvg(wmf: Buffer): Buffer | null {
     let winExtY = bboxBottom - bboxTop || 400;
     let curX = 0;
     let curY = 0;
+    let textAlignFlags = 0; // bit 0x0001 = TA_UPDATECP
 
     const svgElements: string[] = [];
     let strokeColor = '#111827';
@@ -648,15 +687,15 @@ export function convertWmfToSvg(wmf: Buffer): Buffer | null {
 
       const p = offset + 6;
       if (func === 0x020b && byteLen >= 10) {
-        // META_SETWINDOWORG (y, x)
         winOrgY = wmf.readInt16LE(p);
         winOrgX = wmf.readInt16LE(p + 2);
       } else if (func === 0x020c && byteLen >= 10) {
-        // META_SETWINDOWEXT (y, x)
         winExtY = wmf.readInt16LE(p) || winExtY;
         winExtX = wmf.readInt16LE(p + 2) || winExtX;
+      } else if (func === 0x012e && byteLen >= 8) {
+        // META_SETTEXTALIGN
+        textAlignFlags = wmf.readUInt16LE(p);
       } else if (func === 0x02fa && byteLen >= 16) {
-        // META_CREATEPENINDIRECT
         const style = wmf.readUInt16LE(p);
         const w = Math.max(1, wmf.readInt16LE(p + 2));
         const r = wmf[p + 6];
@@ -673,7 +712,6 @@ export function convertWmfToSvg(wmf: Buffer): Buffer | null {
         const h = Math.abs(wmf.readInt16LE(p)) || 24;
         addGdiObj({ kind: 'font', fontSize: h });
       } else if (func === 0x012d && byteLen >= 8) {
-        // META_SELECTOBJECT
         const idx = wmf.readUInt16LE(p);
         const obj = objects[idx];
         if (obj?.kind === 'pen') {
@@ -683,15 +721,12 @@ export function convertWmfToSvg(wmf: Buffer): Buffer | null {
           currentFontSize = obj.fontSize;
         }
       } else if (func === 0x01f0 && byteLen >= 8) {
-        // META_DELETEOBJECT
         const idx = wmf.readUInt16LE(p);
         if (idx < objects.length) objects[idx] = null;
       } else if (func === 0x0214 && byteLen >= 10) {
-        // META_MOVETO (y, x)
         curY = wmf.readInt16LE(p);
         curX = wmf.readInt16LE(p + 2);
       } else if (func === 0x0213 && byteLen >= 10) {
-        // META_LINETO (y, x)
         const ny = wmf.readInt16LE(p);
         const nx = wmf.readInt16LE(p + 2);
         svgElements.push(
@@ -700,7 +735,6 @@ export function convertWmfToSvg(wmf: Buffer): Buffer | null {
         curX = nx;
         curY = ny;
       } else if ((func === 0x0325 || func === 0x0324) && byteLen >= 10) {
-        // META_POLYLINE (0x0325) or META_POLYGON (0x0324)
         const count = wmf.readUInt16LE(p);
         const pts: string[] = [];
         for (let i = 0; i < count && p + 2 + i * 4 + 4 <= offset + byteLen; i++) {
@@ -715,18 +749,23 @@ export function convertWmfToSvg(wmf: Buffer): Buffer | null {
           );
         }
       } else if (func === 0x0a32 && byteLen >= 14) {
-        // META_EXTTEXTOUT: y(int16), x(int16), len(int16), fwOpts(uint16), [rect 8 bytes if fwOpts & 0x06], string
-        const ty = wmf.readInt16LE(p);
-        const tx = wmf.readInt16LE(p + 2);
+        const recY = wmf.readInt16LE(p);
+        const recX = wmf.readInt16LE(p + 2);
         const sLen = wmf.readInt16LE(p + 4);
         const fwOpts = wmf.readUInt16LE(p + 6);
-        let strOff = p + 8 + (fwOpts & 0x0006 ? 8 : 0);
+        const useCp = (textAlignFlags & 0x0001) !== 0;
+        const drawX = useCp ? curX : recX;
+        const drawY = useCp ? curY : recY;
+        const strOff = p + 8 + (fwOpts & 0x0006 ? 8 : 0);
         if (sLen > 0 && strOff + sLen <= offset + byteLen) {
           const txt = wmf.subarray(strOff, strOff + sLen).toString('latin1').replace(/\x00/g, '');
           if (txt.trim()) {
             svgElements.push(
-              `<text x="${tx}" y="${ty}" font-family="Times New Roman, serif" font-size="${currentFontSize}" fill="#111827">${escapeXml(txt)}</text>`
+              `<text x="${drawX}" y="${drawY}" font-family="Times New Roman, serif" font-size="${currentFontSize}" fill="#111827">${escapeXml(txt)}</text>`
             );
+            if (useCp) {
+              curX += Math.round(txt.length * currentFontSize * 0.5);
+            }
           }
         }
       }
@@ -743,15 +782,11 @@ export function convertWmfToSvg(wmf: Buffer): Buffer | null {
   }
 }
 
-/**
- * Extracts validated LaTeX (or SVG fallback + needsReview marker) from a MathType OLE/WMF pair.
- * Never guesses or halluncinates formula text.
- */
 export function extractMathFromOleAndWmf(params: {
   wmfBuffer?: Buffer | null;
   oleBuffer?: Buffer | null;
 }): ExtractedMathResult {
-  // 1. Prefer exact TeX Input Language embedded by MathType inside the WMF comment
+  // 1. Exact TeX Input Language embedded inside WMF comment
   if (params.wmfBuffer) {
     const tex = extractTexFromWmfBuffer(params.wmfBuffer);
     if (tex && validateKatexLatex(tex)) {
@@ -763,9 +798,21 @@ export function extractMathFromOleAndWmf(params: {
         sourceKind: 'wmf_tex_comment',
       };
     }
+
+    // 2. MTEF v5 stream inside WMF AppsMFCC comment (equations saved without TeX Input Language!)
+    const wmfMtefLatex = extractMtefLatexFromWmfBuffer(params.wmfBuffer);
+    if (wmfMtefLatex && validateKatexLatex(wmfMtefLatex)) {
+      return {
+        latex: wmfMtefLatex,
+        isValidKatex: true,
+        svgFallback: null,
+        needsReview: false,
+        sourceKind: 'wmf_mtef',
+      };
+    }
   }
 
-  // 2. Fallback to OLE2 "Equation Native" MTEF v5 bytecode decoding
+  // 3. OLE2 "Equation Native" MTEF v5 bytecode
   if (params.oleBuffer) {
     const mtefLatex = extractLatexFromOleMtefBuffer(params.oleBuffer);
     if (mtefLatex && validateKatexLatex(mtefLatex)) {
@@ -779,7 +826,7 @@ export function extractMathFromOleAndWmf(params: {
     }
   }
 
-  // 3. Fallback to vector WMF-to-SVG rendering + flag needsReview so teacher can verify
+  // 4. SVG vector fallback + flag needsReview
   const svgFallback = params.wmfBuffer ? convertWmfToSvg(params.wmfBuffer) : null;
   return {
     latex: null,

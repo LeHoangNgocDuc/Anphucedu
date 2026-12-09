@@ -20,6 +20,11 @@ interface ExamOverview {
   title: string;
   subject: string;
   grade: string;
+  contentCategory?: string;
+  periodicLabel?: string | null;
+  chapterName?: string | null;
+  lessonName?: string | null;
+  examInstructions?: string | null;
   semester: string;
   topic: string;
   durationMinutes: number;
@@ -166,7 +171,19 @@ export default function ExamStartPage() {
                 </div>
 
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{exam.title}</h1>
-                <p className="mt-1 text-sm text-slate-600">Chủ đề: {exam.topic}</p>
+                <p className="mt-1 text-sm text-slate-600">
+                  {exam.periodicLabel
+                    ? `Kỳ kiểm tra: ${exam.periodicLabel}`
+                    : exam.chapterName
+                    ? [exam.chapterName, exam.lessonName].filter(Boolean).join(' → ')
+                    : `Chủ đề: ${exam.topic}`}
+                </p>
+
+                {exam.examInstructions ? (
+                  <div className="mt-3 rounded-xl border border-teal-200 bg-teal-50/70 p-3 text-xs sm:text-sm text-teal-950">
+                    <strong>Hướng dẫn của giáo viên:</strong> {exam.examInstructions}
+                  </div>
+                ) : null}
 
                 <div className="mt-4 flex flex-wrap gap-4 rounded-xl bg-slate-50 p-3.5 text-sm">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-800">

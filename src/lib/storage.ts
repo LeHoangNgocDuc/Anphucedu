@@ -10,13 +10,23 @@ export interface StoredAssetResult {
   publicUrl: string | null;
   sha256: string;
   byteSize: number;
+  width?: number | null;
+  height?: number | null;
 }
 
-function sanitizeFileName(name: string): string {
+/**
+ * Chuẩn hóa tên file có dấu tiếng Việt, khoảng trắng và ký tự đặc biệt thành ASCII an toàn
+ * để đường dẫn tệp không bao giờ lỗi trên trình duyệt điện thoại (Safari / Chrome / Zalo WebView).
+ */
+export function sanitizeFileName(name: string): string {
+  const ascii = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd');
   return (
-    name
-      .normalize('NFC')
+    ascii
       .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .replace(/_+/g, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 90) || 'asset.bin'
   );
@@ -26,10 +36,78 @@ export function sha256Hex(buffer: Buffer | Uint8Array): string {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+/**
+ * Đọc kích thước gốc (width, height) của ảnh PNG / JPEG / GIF / SVG để hiển thị đúng tỷ lệ trên điện thoại,
+ * tránh nhảy khung (CLS) và nhận biết các hình tia số / trục số quá rộng.
+ */
+export function probeImageDimensions(
+  buffer: Buffer,
+  mimeType: string
+): { width: number | null; height: number | null } {
+  try {
+    // PNG: 8-byte signature + IHDR chunk (width @ 16, height @ 20 big-endian)
+    if (
+      mimeType === 'image/png' &&
+      buffer.length >= 24 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50
+    ) {
+      return {
+        width: buffer.readUInt32BE(16),
+        height: buffer.readUInt32BE(20),
+      };
+    }
+
+    // GIF: "GIF87a" / "GIF89a", width @ 6, height @ 8 little-endian
+    if (mimeType === 'image/gif' && buffer.length >= 10 && buffer.toString('ascii', 0, 3) === 'GIF') {
+      return {
+        width: buffer.readUInt16LE(6),
+        height: buffer.readUInt16LE(8),
+      };
+    }
+
+    // JPEG: scan SOF0/SOF2 markers (0xFFC0..0xFFC3)
+    if ((mimeType === 'image/jpeg' || mimeType === 'image/jpg') && buffer.length > 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
+      let offset = 2;
+      while (offset + 9 < buffer.length) {
+        if (buffer[offset] !== 0xff) {
+          offset++;
+          continue;
+        }
+        const marker = buffer[offset + 1];
+        if (marker >= 0xc0 && marker <= 0xc3) {
+          return {
+            height: buffer.readUInt16BE(offset + 5),
+            width: buffer.readUInt16BE(offset + 7),
+          };
+        }
+        if (marker === 0xd9 || marker === 0xda) break;
+        const segLen = buffer.readUInt16BE(offset + 2);
+        if (segLen < 2) break;
+        offset += 2 + segLen;
+      }
+    }
+
+    // SVG: check width/height or viewBox
+    if (mimeType === 'image/svg+xml') {
+      const headStr = buffer.subarray(0, 1024).toString('utf8');
+      const vb = headStr.match(/viewBox=["']\s*([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+      if (vb) {
+        return {
+          width: Math.round(Number(vb[3])) || null,
+          height: Math.round(Number(vb[4])) || null,
+        };
+      }
+    }
+  } catch {
+    // ignore probe errors
+  }
+  return { width: null, height: null };
+}
+
 function resolveVercelBlobToken(): string {
   const direct = process.env.BLOB_READ_WRITE_TOKEN?.trim();
   if (direct) return direct;
-  // Support custom-prefixed Vercel Blob tokens (e.g. KHO_FILE_DE_TOAN_READ_WRITE_TOKEN)
   for (const [k, rawV] of Object.entries(process.env)) {
     const v = rawV?.trim();
     if (!v) continue;
@@ -38,6 +116,38 @@ function resolveVercelBlobToken(): string {
     }
   }
   return '';
+}
+
+async function saveBackupBlobInDb(assetId: string, buffer: Buffer): Promise<void> {
+  const db = await getDb();
+  await db.execute({
+    sql: `INSERT INTO exam_asset_blobs (asset_id, data_base64, byte_size, created_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(asset_id) DO UPDATE SET
+            data_base64 = excluded.data_base64,
+            byte_size = excluded.byte_size`,
+    args: [
+      assetId,
+      buffer.toString('base64'),
+      buffer.byteLength,
+      new Date().toISOString(),
+    ],
+  });
+}
+
+async function loadBackupBlobFromDb(assetId: string): Promise<Buffer | null> {
+  if (!assetId) return null;
+  try {
+    const db = await getDb();
+    const res = await db.execute({
+      sql: `SELECT data_base64 FROM exam_asset_blobs WHERE asset_id = ? LIMIT 1`,
+      args: [assetId],
+    });
+    if (res.rows.length === 0) return null;
+    return Buffer.from(String(res.rows[0].data_base64), 'base64');
+  } catch {
+    return null;
+  }
 }
 
 export async function storeAssetBuffer(params: {
@@ -51,56 +161,61 @@ export async function storeAssetBuffer(params: {
   const sha256 = sha256Hex(params.buffer);
   const safeName = sanitizeFileName(params.originalName);
   const key = `${params.category}/${params.assetId}_${safeName}`;
+  const dims = probeImageDimensions(params.buffer, params.mimeType);
 
-  // 1. Prefer Vercel Blob when BLOB_READ_WRITE_TOKEN (or *_READ_WRITE_TOKEN) is available
+  // Mirror images/formulas (<= 3 MB) in DB on serverless so mobile devices NEVER encounter missing images
+  // even if a Blob token is rotated or reconfigured!
+  const shouldMirrorInDb =
+    isServerlessReadOnlyFs() &&
+    params.category !== 'docx' &&
+    params.buffer.byteLength <= 3 * 1024 * 1024;
+
+  // 1. Prefer Vercel Blob when BLOB_READ_WRITE_TOKEN is available
   const blobToken = resolveVercelBlobToken();
   if (blobToken) {
-    const prefix =
-      params.accessLevel === 'teacher_only'
-        ? `private_${crypto.randomBytes(16).toString('hex')}/`
-        : '';
-    const uploaded = await put(`${prefix}${key}`, params.buffer, {
-      access: 'public',
-      contentType: params.mimeType,
-      addRandomSuffix: true,
-      token: blobToken,
-    });
-    return {
-      storageProvider: 'vercel-blob',
-      storagePath: uploaded.url,
-      publicUrl: `/api/assets/${params.assetId}`,
-      sha256,
-      byteSize: params.buffer.byteLength,
-    };
+    try {
+      const prefix =
+        params.accessLevel === 'teacher_only'
+          ? `private_${crypto.randomBytes(16).toString('hex')}/`
+          : '';
+      const uploaded = await put(`${prefix}${key}`, params.buffer, {
+        access: 'public',
+        contentType: params.mimeType,
+        addRandomSuffix: true,
+        token: blobToken,
+      });
+      if (shouldMirrorInDb) {
+        await saveBackupBlobInDb(params.assetId, params.buffer).catch(() => undefined);
+      }
+      return {
+        storageProvider: 'vercel-blob',
+        storagePath: uploaded.url,
+        publicUrl: `/api/assets/${params.assetId}`,
+        sha256,
+        byteSize: params.buffer.byteLength,
+        width: dims.width,
+        height: dims.height,
+      };
+    } catch {
+      // Fall through cleanly to Turso DB asset store if Blob put fails
+    }
   }
 
-  // 2. On Vercel Serverless (where /var/task is read-only) when Vercel Blob is not yet connected:
-  //    persist binary asset in dedicated `exam_asset_blobs` table in Turso so imports succeed 100%!
+  // 2. Serverless fallback (Turso / LibSQL dedicated binary table)
   if (isServerlessReadOnlyFs()) {
-    const db = await getDb();
-    await db.execute({
-      sql: `INSERT INTO exam_asset_blobs (asset_id, data_base64, byte_size, created_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(asset_id) DO UPDATE SET
-              data_base64 = excluded.data_base64,
-              byte_size = excluded.byte_size`,
-      args: [
-        params.assetId,
-        params.buffer.toString('base64'),
-        params.buffer.byteLength,
-        new Date().toISOString(),
-      ],
-    });
+    await saveBackupBlobInDb(params.assetId, params.buffer);
     return {
       storageProvider: 'turso-db',
       storagePath: `turso-blob://${params.assetId}`,
       publicUrl: `/api/assets/${params.assetId}`,
       sha256,
       byteSize: params.buffer.byteLength,
+      width: dims.width,
+      height: dims.height,
     };
   }
 
-  // 3. Persistent local filesystem storage (local PC / VPS / self-hosted)
+  // 3. Persistent local filesystem storage (local PC / VPS)
   const baseDir = path.resolve(process.cwd(), 'data', 'storage', params.category);
   await fs.mkdir(baseDir, { recursive: true });
   const diskPath = path.join(baseDir, `${params.assetId}_${safeName}`);
@@ -112,6 +227,8 @@ export async function storeAssetBuffer(params: {
     publicUrl: `/api/assets/${params.assetId}`,
     sha256,
     byteSize: params.buffer.byteLength,
+    width: dims.width,
+    height: dims.height,
   };
 }
 
@@ -126,32 +243,58 @@ export async function readAssetStreamOrBuffer(params: {
     let targetUrl = params.storagePath;
     if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
       const meta = await head(targetUrl, { token: blobToken }).catch(() => null);
-      if (!meta) return null;
-      targetUrl = meta.url;
+      if (meta?.url) targetUrl = meta.url;
     }
-    const resp = await fetch(targetUrl, {
-      headers: blobToken ? { Authorization: `Bearer ${blobToken}` } : undefined,
-    });
-    if (!resp.ok || !resp.body) return null;
-    return { data: resp.body };
+
+    if (targetUrl.startsWith('http://') || targetUrl.startsWith('https://')) {
+      // IMPORTANT FIX: Public Vercel Blob URLs (*.public.blob.vercel-storage.com) MUST NOT send Authorization header!
+      const isPrivateStoreUrl = targetUrl.includes('.private.blob.vercel-storage.com');
+      let resp = await fetch(targetUrl, {
+        headers:
+          isPrivateStoreUrl && blobToken
+            ? { Authorization: `Bearer ${blobToken}` }
+            : undefined,
+      }).catch(() => null);
+
+      // Retry opposite auth header mode if needed
+      if ((!resp || !resp.ok) && blobToken) {
+        resp = await fetch(targetUrl, {
+          headers: !isPrivateStoreUrl
+            ? { Authorization: `Bearer ${blobToken}` }
+            : undefined,
+        }).catch(() => null);
+      }
+
+      if (resp && resp.ok) {
+        // Read into Buffer so mobile browsers (iOS Safari / Zalo WebView) receive exact Content-Length!
+        const arrBuf = await resp.arrayBuffer();
+        const buf = Buffer.from(arrBuf);
+        return { data: buf, size: buf.byteLength };
+      }
+    }
+
+    // Fallback to DB mirror if available
+    if (params.assetId) {
+      const backup = await loadBackupBlobFromDb(params.assetId);
+      if (backup) return { data: backup, size: backup.byteLength };
+    }
+    return null;
   }
 
   if (params.storageProvider === 'turso-db') {
     const idFromPath = params.storagePath.startsWith('turso-blob://')
       ? params.storagePath.slice('turso-blob://'.length)
       : params.assetId || '';
-    if (!idFromPath) return null;
-    const db = await getDb();
-    const res = await db.execute({
-      sql: `SELECT data_base64 FROM exam_asset_blobs WHERE asset_id = ? LIMIT 1`,
-      args: [idFromPath],
-    });
-    if (res.rows.length === 0) return null;
-    const buf = Buffer.from(String(res.rows[0].data_base64), 'base64');
+    const buf = await loadBackupBlobFromDb(idFromPath);
+    if (!buf) return null;
     return { data: buf, size: buf.byteLength };
   }
 
   if (isServerlessReadOnlyFs()) {
+    if (params.assetId) {
+      const backup = await loadBackupBlobFromDb(params.assetId);
+      if (backup) return { data: backup, size: backup.byteLength };
+    }
     return null;
   }
 
@@ -162,6 +305,10 @@ export async function readAssetStreamOrBuffer(params: {
     const buf = await fs.readFile(absPath);
     return { data: buf, size: buf.byteLength };
   } catch {
+    if (params.assetId) {
+      const backup = await loadBackupBlobFromDb(params.assetId);
+      if (backup) return { data: backup, size: backup.byteLength };
+    }
     return null;
   }
 }

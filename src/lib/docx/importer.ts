@@ -1,20 +1,204 @@
 import { metric } from '@vercel/functions';
 import crypto from 'node:crypto';
-import { getDb, getSystemSettings, writeAuditLog } from '../db';
+import {
+  getCurriculumCatalog,
+  getDb,
+  getSystemSettings,
+  writeAuditLog,
+} from '../db';
 import {
   sha256Hex,
   storeAssetBuffer,
   writeLocalImportFolderReport,
 } from '../storage';
-import type {
-  ChoiceItem,
-  ContentBlock,
-  ExamStatus,
-  ImportJobStatus,
-  ParseWarning,
-  SubStatementItem,
+import {
+  PERIODIC_TERM_LABELS,
+  type ChoiceItem,
+  type ContentBlock,
+  type ContentCategory,
+  type ExamStatus,
+  type ImportJobStatus,
+  type ParseWarning,
+  type PeriodicTerm,
+  type SubStatementItem,
 } from '../types';
 import { blocksToPlainText, parseStandardizedDocx } from './parser';
+
+export interface ImportClassificationOverride {
+  title?: string;
+  subject?: string;
+  grade?: string;
+  contentCategory?: ContentCategory;
+  periodicTerm?: PeriodicTerm | null;
+  chapterName?: string | null;
+  lessonName?: string | null;
+  durationMinutes?: number;
+  openAt?: string | null;
+  closeAt?: string | null;
+}
+
+export interface AnalyzedDocxClassificationPreview {
+  filename: string;
+  fileSize: number;
+  contentSha256: string;
+  duplicateOf?: {
+    examId: string;
+    examCode: string;
+    title: string;
+    versionNumber: number;
+  } | null;
+  existingExamVersionNext?: {
+    examId: string;
+    examCode: string;
+    currentTitle: string;
+    nextVersionNumber: number;
+  } | null;
+  parseError?: string | null;
+  examCode: string;
+  title: string;
+  subject: string;
+  grade: string;
+  contentCategory: ContentCategory;
+  periodicTerm: PeriodicTerm | null;
+  chapterName: string | null;
+  lessonName: string | null;
+  durationMinutes: number;
+  totalPoints: number;
+  objectivePoints: number;
+  sectionCount: number;
+  questionCount: number;
+  objectiveQuestionCount: number;
+  hasEssay: boolean;
+  answeredQuestionCount: number;
+  rubricQuestionCount: number;
+  formulaCount: number;
+  figureCount: number;
+  tableCount: number;
+  warnings: ParseWarning[];
+}
+
+export async function analyzeDocxBeforeImport(
+  buffer: Buffer,
+  filename: string
+): Promise<AnalyzedDocxClassificationPreview> {
+  const baseName = filename.split(/[\\/]/).pop() || filename;
+  const contentSha256 = sha256Hex(buffer);
+  const db = await getDb();
+  const catalog = await getCurriculumCatalog();
+
+  const dupRes = await db.execute({
+    sql: `SELECT ev.exam_id, ev.version_number, e.exam_code, e.title
+          FROM exam_versions ev
+          JOIN exams e ON e.id = ev.exam_id
+          WHERE ev.content_sha256 = ?
+          LIMIT 1`,
+    args: [contentSha256],
+  });
+  const duplicateOf =
+    dupRes.rows.length > 0
+      ? {
+          examId: String(dupRes.rows[0].exam_id),
+          examCode: String(dupRes.rows[0].exam_code),
+          title: String(dupRes.rows[0].title),
+          versionNumber: Number(dupRes.rows[0].version_number),
+        }
+      : null;
+
+  try {
+    const parsed = await parseStandardizedDocx(buffer, baseName, catalog);
+
+    let existingExamVersionNext: AnalyzedDocxClassificationPreview['existingExamVersionNext'] =
+      null;
+    if (!duplicateOf) {
+      const exRes = await db.execute({
+        sql: `SELECT e.id, e.exam_code, e.title,
+                     (SELECT COALESCE(MAX(version_number), 0) FROM exam_versions WHERE exam_id = e.id) AS max_v
+              FROM exams e
+              WHERE LOWER(e.exam_code) = LOWER(?)
+              LIMIT 1`,
+        args: [parsed.examCode],
+      });
+      if (exRes.rows.length > 0) {
+        existingExamVersionNext = {
+          examId: String(exRes.rows[0].id),
+          examCode: String(exRes.rows[0].exam_code),
+          currentTitle: String(exRes.rows[0].title),
+          nextVersionNumber: Number(exRes.rows[0].max_v || 0) + 1,
+        };
+      }
+    }
+
+    const objectiveQs = parsed.questions.filter((q) => q.questionType !== 'essay');
+    const objectivePoints = Number(
+      (objectiveQs.length > 0 ? objectiveQs : parsed.questions)
+        .reduce((acc, q) => acc + (Number.isFinite(q.points) ? q.points : 0), 0)
+        .toFixed(2)
+    );
+
+    return {
+      filename: baseName,
+      fileSize: buffer.byteLength,
+      contentSha256,
+      duplicateOf,
+      existingExamVersionNext,
+      parseError: null,
+      examCode: parsed.examCode,
+      title: parsed.title,
+      subject: parsed.subject,
+      grade: parsed.grade,
+      contentCategory: parsed.contentCategory,
+      periodicTerm: parsed.periodicTerm,
+      chapterName: parsed.chapterName,
+      lessonName: parsed.lessonName,
+      durationMinutes: parsed.durationMinutes,
+      totalPoints: parsed.totalPoints,
+      objectivePoints,
+      sectionCount: parsed.sections.length,
+      questionCount: parsed.questions.length,
+      objectiveQuestionCount: objectiveQs.length,
+      hasEssay: parsed.hasEssay,
+      answeredQuestionCount: parsed.answeredQuestionCount,
+      rubricQuestionCount: parsed.rubricQuestionCount,
+      formulaCount: parsed.formulaCount,
+      figureCount: parsed.figureCount,
+      tableCount: parsed.tableCount,
+      warnings: parsed.warnings,
+    };
+  } catch (err) {
+    return {
+      filename: baseName,
+      fileSize: buffer.byteLength,
+      contentSha256,
+      duplicateOf,
+      existingExamVersionNext: null,
+      parseError:
+        err instanceof Error
+          ? err.message
+          : 'Không đọc được cấu trúc file Word (.docx).',
+      examCode: '',
+      title: baseName.replace(/\.docx$/i, ''),
+      subject: 'Toán',
+      grade: '',
+      contentCategory: 'unclassified',
+      periodicTerm: null,
+      chapterName: null,
+      lessonName: null,
+      durationMinutes: 60,
+      totalPoints: 0,
+      objectivePoints: 0,
+      sectionCount: 0,
+      questionCount: 0,
+      objectiveQuestionCount: 0,
+      hasEssay: false,
+      answeredQuestionCount: 0,
+      rubricQuestionCount: 0,
+      formulaCount: 0,
+      figureCount: 0,
+      tableCount: 0,
+      warnings: [],
+    };
+  }
+}
 
 export interface SingleFileImportInput {
   filename: string;
@@ -24,6 +208,7 @@ export interface SingleFileImportInput {
   autoPublish?: boolean;
   enableEssay?: boolean;
   activateNewVersion?: boolean;
+  classificationOverride?: ImportClassificationOverride | null;
   actorRole: 'teacher' | 'sync_agent';
   actorName: string;
 }
@@ -39,6 +224,11 @@ export interface SingleFileImportOutcome {
   versionNumber?: number;
   examStatus?: ExamStatus;
   isNewVersion?: boolean;
+  grade?: string;
+  contentCategory?: ContentCategory;
+  periodicTerm?: PeriodicTerm | null;
+  chapterName?: string | null;
+  lessonName?: string | null;
   warnings: ParseWarning[];
   errorMessage?: string;
 }
@@ -249,9 +439,47 @@ export async function importSingleDocxInBatch(
       };
     }
 
-    // 2. Structural DOCX parsing
+    // 2. Structural DOCX parsing with unified curriculum catalog
     await updateJobProgress(jobId, 35, 'Đang đọc cấu trúc đề Word, công thức Toán và hình vẽ...');
-    const parsed = await parseStandardizedDocx(input.buffer, baseName);
+    const catalog = await getCurriculumCatalog();
+    const parsed = await parseStandardizedDocx(input.buffer, baseName, catalog);
+
+    const ov = input.classificationOverride;
+    const finalSubject = (ov?.subject ?? parsed.subject) || 'Toán';
+    const finalGrade = ov?.grade !== undefined ? ov.grade.trim() : parsed.grade;
+    const finalCategory: ContentCategory =
+      ov?.contentCategory !== undefined ? ov.contentCategory : parsed.contentCategory;
+    const finalPeriodicTerm: PeriodicTerm | null =
+      finalCategory === 'periodic'
+        ? (ov?.periodicTerm !== undefined ? ov.periodicTerm : parsed.periodicTerm) || null
+        : null;
+    const finalChapterName: string | null =
+      finalCategory === 'regular'
+        ? (ov?.chapterName !== undefined ? ov.chapterName : parsed.chapterName) || null
+        : null;
+    const finalLessonName: string | null =
+      finalCategory === 'regular'
+        ? (ov?.lessonName !== undefined ? ov.lessonName : parsed.lessonName) || null
+        : null;
+    const finalDuration =
+      ov?.durationMinutes && ov.durationMinutes >= 5
+        ? Math.round(ov.durationMinutes)
+        : parsed.durationMinutes;
+    const finalOpenAt = ov?.openAt || null;
+    const finalCloseAt = ov?.closeAt || null;
+
+    let finalSemester = parsed.semester;
+    let finalTopic = parsed.topic;
+    if (finalCategory === 'periodic' && finalPeriodicTerm) {
+      finalSemester = PERIODIC_TERM_LABELS[finalPeriodicTerm];
+      finalTopic = PERIODIC_TERM_LABELS[finalPeriodicTerm];
+    } else if (finalCategory === 'regular') {
+      finalSemester = 'Ôn tập thường xuyên';
+      finalTopic = finalLessonName || finalChapterName || 'Ôn tập thường xuyên';
+    } else {
+      finalSemester = 'Chưa phân loại';
+      finalTopic = 'Chưa phân loại';
+    }
 
     const enableEssay =
       input.enableEssay !== undefined ? input.enableEssay : settings.defaultEnableEssay;
@@ -285,6 +513,8 @@ export async function importSingleDocxInBatch(
       mimeType: string;
       byteSize: number;
       sha256: string;
+      width: number | null;
+      height: number | null;
       storageProvider: string;
       storagePath: string;
       publicUrl: string | null;
@@ -296,8 +526,9 @@ export async function importSingleDocxInBatch(
     for (const rawAsset of parsed.assets) {
       const realId = crypto.randomUUID();
       tempToRealAssetId.set(rawAsset.tempId, realId);
-      const accessLevel =
-        rawAsset.assetType === 'rubric_image' ? 'teacher_only' : 'public_exam';
+      // Keep figures, formula images, and rubric solution images accessible via /api/assets/[id]
+      // so student mobile devices can load post-submission solutions cleanly (only source_docx is teacher_only).
+      const accessLevel = 'public_exam';
       const category =
         rawAsset.assetType === 'formula_image' ? 'formulas' : 'figures';
       const stored = await storeAssetBuffer({
@@ -315,6 +546,8 @@ export async function importSingleDocxInBatch(
         mimeType: rawAsset.mimeType,
         byteSize: stored.byteSize,
         sha256: stored.sha256,
+        width: stored.width ?? rawAsset.width ?? null,
+        height: stored.height ?? rawAsset.height ?? null,
         storageProvider: stored.storageProvider,
         storagePath: stored.storagePath,
         publicUrl: stored.publicUrl,
@@ -374,7 +607,7 @@ export async function importSingleDocxInBatch(
       isNewVersion = true;
       examId = String(existingExamRow.id);
       examCode = String(existingExamRow.exam_code);
-      examTitle = String(existingExamRow.title);
+      examTitle = ov?.title?.trim() || String(existingExamRow.title);
       const maxVRes = await db.execute({
         sql: `SELECT COALESCE(MAX(version_number), 0) AS max_v FROM exam_versions WHERE exam_id = ?`,
         args: [examId],
@@ -391,12 +624,13 @@ export async function importSingleDocxInBatch(
       } else if (shouldAutoPublish) {
         resultingExamStatus = 'published';
       } else {
-        resultingExamStatus = prevStatus === 'archived' ? 'draft' : prevStatus;
+        resultingExamStatus =
+          prevStatus === 'archived' || prevStatus === 'trashed' ? 'draft' : prevStatus;
       }
     } else {
       examId = crypto.randomUUID();
       examCode = parsed.examCode;
-      examTitle = parsed.title;
+      examTitle = ov?.title?.trim() || parsed.title;
       versionNumber = 1;
       if (hasReviewWarnings) {
         resultingExamStatus = 'needs_review';
@@ -412,20 +646,26 @@ export async function importSingleDocxInBatch(
     if (!existingExamRow) {
       await db.execute({
         sql: `INSERT INTO exams
-              (id, exam_code, title, subject, grade, semester, topic, duration_minutes, status, current_version_id, active_version_number, allow_retake, enable_essay, score_release_mode, scores_released, short_answer_config_json, school_header, teacher_note, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (id, exam_code, title, subject, grade, content_category, periodic_term, chapter_name, lesson_name, semester, topic, duration_minutes, status, current_version_id, active_version_number, open_at, close_at, allow_retake, enable_essay, score_release_mode, scores_released, short_answer_config_json, school_header, teacher_note, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           examId,
           examCode,
           examTitle,
-          parsed.subject,
-          parsed.grade,
-          parsed.semester,
-          parsed.topic,
-          parsed.durationMinutes,
+          finalSubject,
+          finalGrade,
+          finalCategory,
+          finalPeriodicTerm,
+          finalChapterName,
+          finalLessonName,
+          finalSemester,
+          finalTopic,
+          finalDuration,
           resultingExamStatus,
           examVersionId,
           versionNumber,
+          finalOpenAt,
+          finalCloseAt,
           settings.defaultAllowRetake ? 1 : 0,
           enableEssay ? 1 : 0,
           settings.defaultScoreReleaseMode,
@@ -690,12 +930,12 @@ export async function importSingleDocxInBatch(
       });
     }
 
-    // Insert extracted figure/formula assets with real linked_question_id / linked_group_id
+    // Insert extracted figure/formula assets with real linked_question_id / linked_group_id and dimensions
     for (const pa of preparedAssets) {
       await db.execute({
         sql: `INSERT INTO exam_assets
-              (id, exam_version_id, asset_type, original_name, mime_type, byte_size, sha256, storage_provider, storage_path, public_url, access_level, linked_question_id, linked_group_id, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (id, exam_version_id, asset_type, original_name, mime_type, byte_size, sha256, width, height, storage_provider, storage_path, public_url, access_level, linked_question_id, linked_group_id, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           pa.id,
           examVersionId,
@@ -704,6 +944,8 @@ export async function importSingleDocxInBatch(
           pa.mimeType,
           pa.byteSize,
           pa.sha256,
+          pa.width,
+          pa.height,
           pa.storageProvider,
           pa.storagePath,
           pa.publicUrl,
@@ -715,16 +957,44 @@ export async function importSingleDocxInBatch(
       });
     }
 
-    // If updating existing exam and activation requested (default true unless warnings while already published without confirmation)
+    // If updating existing exam and activation requested
     if (existingExamRow) {
       const activate = input.activateNewVersion !== false;
+      const shouldUpdateClassification =
+        Boolean(ov) || String(existingExamRow.content_category || 'unclassified') === 'unclassified';
+
       if (activate) {
-        await db.execute({
-          sql: `UPDATE exams
-                SET current_version_id = ?, active_version_number = ?, status = ?, updated_at = ?
-                WHERE id = ?`,
-          args: [examVersionId, versionNumber, resultingExamStatus, txTime, examId],
-        });
+        if (shouldUpdateClassification) {
+          await db.execute({
+            sql: `UPDATE exams
+                  SET title = ?, grade = ?, content_category = ?, periodic_term = ?, chapter_name = ?, lesson_name = ?, semester = ?, topic = ?, duration_minutes = ?,
+                      current_version_id = ?, active_version_number = ?, status = ?, deleted_at = NULL, updated_at = ?
+                  WHERE id = ?`,
+            args: [
+              examTitle,
+              finalGrade,
+              finalCategory,
+              finalPeriodicTerm,
+              finalChapterName,
+              finalLessonName,
+              finalSemester,
+              finalTopic,
+              finalDuration,
+              examVersionId,
+              versionNumber,
+              resultingExamStatus,
+              txTime,
+              examId,
+            ],
+          });
+        } else {
+          await db.execute({
+            sql: `UPDATE exams
+                  SET current_version_id = ?, active_version_number = ?, status = ?, deleted_at = NULL, updated_at = ?
+                  WHERE id = ?`,
+            args: [examVersionId, versionNumber, resultingExamStatus, txTime, examId],
+          });
+        }
       } else {
         await db.execute({
           sql: `UPDATE exams SET updated_at = ? WHERE id = ?`,
@@ -808,6 +1078,11 @@ export async function importSingleDocxInBatch(
       versionNumber,
       examStatus: resultingExamStatus,
       isNewVersion,
+      grade: finalGrade,
+      contentCategory: finalCategory,
+      periodicTerm: finalPeriodicTerm,
+      chapterName: finalChapterName,
+      lessonName: finalLessonName,
       warnings: finalWarnings,
     };
   } catch (err) {

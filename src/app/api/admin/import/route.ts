@@ -1,13 +1,16 @@
+import { metric } from '@vercel/functions';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { NextResponse, type NextRequest } from 'next/server';
 import { requireTeacherOrSyncAgent } from '@/lib/auth';
-import { getDb, getSystemSettings } from '@/lib/db';
+import { getDb, getSystemSettings, upsertCurriculumEntry } from '@/lib/db';
 import {
+  analyzeDocxBeforeImport,
   createImportBatch,
   finalizeImportBatch,
   importSingleDocxInBatch,
+  type ImportClassificationOverride,
 } from '@/lib/docx/importer';
 
 export async function GET(req: NextRequest) {
@@ -209,8 +212,38 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Hành động không hợp lệ.' }, { status: 400 });
   }
 
-  // Multipart form-data upload (1 file per job request OR multi-file direct request)
+  // Multipart form-data upload (mode = 'analyze' OR actual import)
   const form = await req.formData();
+  const mode = String(form.get('mode') || 'import');
+
+  const uploadedFiles = form.getAll('files').filter((x): x is File => x instanceof File);
+  const singleFile = form.get('file');
+  if (singleFile instanceof File) {
+    uploadedFiles.push(singleFile);
+  }
+
+  if (uploadedFiles.length === 0) {
+    return NextResponse.json(
+      { error: 'Không nhận được tệp Word (.docx) nào trong yêu cầu.' },
+      { status: 400 }
+    );
+  }
+
+  // Fast non-destructive classification analysis before saving
+  if (mode === 'analyze') {
+    const startedAt = performance.now();
+    const previews = [];
+    for (const file of uploadedFiles) {
+      const arrayBuf = await file.arrayBuffer();
+      const buffer = Buffer.from(arrayBuf);
+      const preview = await analyzeDocxBeforeImport(buffer, file.name);
+      previews.push(preview);
+    }
+    metric('exams.analyzed', previews.length, { outcome: 'success' });
+    metric('exams.analyze_duration_ms', performance.now() - startedAt);
+    return NextResponse.json({ previews });
+  }
+
   const settings = await getSystemSettings();
 
   const autoPublishRaw = form.get('autoPublish');
@@ -235,17 +268,25 @@ export async function POST(req: NextRequest) {
   const precreatedJobId = form.get('jobId') ? String(form.get('jobId')) : undefined;
   let batchId = form.get('batchId') ? String(form.get('batchId')) : '';
 
-  const uploadedFiles = form.getAll('files').filter((x): x is File => x instanceof File);
-  const singleFile = form.get('file');
-  if (singleFile instanceof File) {
-    uploadedFiles.push(singleFile);
-  }
-
-  if (uploadedFiles.length === 0) {
-    return NextResponse.json(
-      { error: 'Không nhận được tệp Word (.docx) nào trong yêu cầu.' },
-      { status: 400 }
-    );
+  let classificationOverride: ImportClassificationOverride | null = null;
+  const rawOverride = form.get('classificationOverride');
+  if (rawOverride) {
+    try {
+      classificationOverride = JSON.parse(String(rawOverride)) as ImportClassificationOverride;
+      if (
+        classificationOverride?.grade &&
+        classificationOverride.contentCategory === 'regular' &&
+        classificationOverride.chapterName
+      ) {
+        await upsertCurriculumEntry({
+          grade: classificationOverride.grade,
+          chapterName: classificationOverride.chapterName,
+          lessonName: classificationOverride.lessonName,
+        });
+      }
+    } catch {
+      classificationOverride = null;
+    }
   }
 
   const autoFinalize = !batchId;
@@ -275,6 +316,7 @@ export async function POST(req: NextRequest) {
         autoPublish,
         enableEssay,
         activateNewVersion,
+        classificationOverride: uploadedFiles.length === 1 ? classificationOverride : null,
         actorRole: auth.actorRole,
         actorName: auth.actorName,
       },

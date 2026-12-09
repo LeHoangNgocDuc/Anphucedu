@@ -7,8 +7,10 @@ import {
   CheckCircle2,
   Clock,
   CloudUpload,
+  LayoutGrid,
   Send,
   WifiOff,
+  X,
   XCircle,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -124,6 +126,7 @@ export default function ExamTakingPage() {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'offline'>('idle');
   const [submitting, setSubmitting] = useState(false);
   const [justSubmittedBanner, setJustSubmittedBanner] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const confirmDialogRef = useRef<HTMLDialogElement | null>(null);
   const dirtyRef = useRef(false);
@@ -434,7 +437,7 @@ export default function ExamTakingPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl w-full px-4 py-6 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <main className="mx-auto max-w-6xl w-full px-3.5 sm:px-5 py-5 pb-28 lg:pb-10 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left/Main column: Result Banner (if submitted) + Exam Sections & Questions */}
         <div className="lg:col-span-9 space-y-6">
           {isSubmitted ? (
@@ -589,7 +592,7 @@ export default function ExamTakingPage() {
                                 return (
                                   <label
                                     key={ch.label}
-                                    className={`flex items-start gap-3 rounded-xl border p-3.5 transition-all ${
+                                    className={`min-h-[50px] flex items-start gap-3 rounded-xl border p-3.5 sm:p-4 text-base transition-all ${
                                       isSubmitted ? 'cursor-default' : 'cursor-pointer'
                                     } ${cardStyle}`}
                                   >
@@ -605,9 +608,9 @@ export default function ExamTakingPage() {
                                           selectedChoice: ch.label,
                                         }))
                                       }
-                                      className="mt-1 w-4 h-4 accent-teal-600 shrink-0"
+                                      className="mt-1 w-5 h-5 accent-teal-600 shrink-0"
                                     />
-                                    <div className="min-w-0 flex-1">
+                                    <div className="min-w-0 flex-1 leading-relaxed">
                                       <span className="font-bold text-teal-800 mr-1.5">
                                         {ch.label}.
                                       </span>
@@ -653,7 +656,7 @@ export default function ExamTakingPage() {
                                   <div
                                     role="group"
                                     aria-label={`Chọn Đúng hoặc Sai cho ý ${st.label}`}
-                                    className="flex items-center gap-2 shrink-0"
+                                    className="grid grid-cols-2 sm:flex items-center gap-2.5 shrink-0 pt-1 sm:pt-0"
                                   >
                                     <button
                                       type="button"
@@ -667,7 +670,7 @@ export default function ExamTakingPage() {
                                           },
                                         }))
                                       }
-                                      className={`rounded-xl px-4 py-2 text-sm font-bold border transition-colors ${
+                                      className={`min-h-[44px] rounded-xl px-4 py-2.5 text-sm sm:text-base font-bold border transition-colors cursor-pointer ${
                                         currentVal === true
                                           ? 'bg-teal-600 text-white border-teal-600'
                                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
@@ -687,7 +690,7 @@ export default function ExamTakingPage() {
                                           },
                                         }))
                                       }
-                                      className={`rounded-xl px-4 py-2 text-sm font-bold border transition-colors ${
+                                      className={`min-h-[44px] rounded-xl px-4 py-2.5 text-sm sm:text-base font-bold border transition-colors cursor-pointer ${
                                         currentVal === false
                                           ? 'bg-rose-600 text-white border-rose-600'
                                           : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
@@ -868,6 +871,80 @@ export default function ExamTakingPage() {
           </div>
         </aside>
       </main>
+
+      {/* Mobile Non-Overlapping Bottom Progress & Quick Question Jump Bar (pb-28 on <main> keeps all questions clear!) */}
+      <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-xs px-3.5 py-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom,0px))] shadow-lg">
+        {mobileNavOpen ? (
+          <div className="mb-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2.5 max-h-[50dvh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800">
+                Chọn câu để chuyển nhanh ({progressStats.complete}/{progressStats.total} đã làm)
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700"
+              >
+                <X className="w-3.5 h-3.5 inline mr-0.5" />
+                Đóng
+              </button>
+            </div>
+            <div className="grid grid-cols-6 gap-2">
+              {questions.map((q, idx) => {
+                const st = isQuestionAnswered(q);
+                const btnCls =
+                  st === 'complete'
+                    ? 'border-teal-600 bg-teal-600 text-white font-bold'
+                    : st === 'partial'
+                    ? 'border-amber-400 bg-amber-50 text-amber-900 font-bold'
+                    : 'border-slate-300 bg-white text-slate-700 font-semibold';
+                return (
+                  <a
+                    key={q.id}
+                    href={`#question-${q.id}`}
+                    onClick={() => setMobileNavOpen(false)}
+                    className={`min-h-[40px] flex items-center justify-center rounded-xl border text-xs ${btnCls}`}
+                  >
+                    {idx + 1}
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex items-center justify-between gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((o) => !o)}
+            className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs sm:text-sm font-bold text-slate-800"
+          >
+            <LayoutGrid className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>
+              Tiến độ: {progressStats.complete}/{progressStats.total} câu
+            </span>
+          </button>
+
+          {!isSubmitted ? (
+            <button
+              type="button"
+              onClick={() => confirmDialogRef.current?.showModal()}
+              disabled={submitting}
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-sm font-bold text-white shadow-xs"
+            >
+              <Send className="w-4 h-4 shrink-0" />
+              Nộp bài
+            </button>
+          ) : (
+            <Link
+              href="/"
+              className="min-h-[44px] inline-flex items-center justify-center rounded-xl bg-slate-900 px-4 py-2 text-xs sm:text-sm font-bold text-white"
+            >
+              Chọn đề khác
+            </Link>
+          )}
+        </div>
+      </div>
 
       {/* Native accessible confirmation <dialog> before submitting */}
       <dialog

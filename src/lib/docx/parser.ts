@@ -1,12 +1,18 @@
 import { XMLParser } from 'fast-xml-parser';
 import JSZip from 'jszip';
-import type {
-  ChoiceItem,
-  ContentBlock,
-  ParseWarning,
-  QuestionType,
-  SubStatementItem,
-  TableCellData,
+import { detectExamClassification } from '../curriculum';
+import { probeImageDimensions } from '../storage';
+import {
+  PERIODIC_TERM_LABELS,
+  type ChoiceItem,
+  type ContentBlock,
+  type ContentCategory,
+  type CurriculumMap,
+  type ParseWarning,
+  type PeriodicTerm,
+  type QuestionType,
+  type SubStatementItem,
+  type TableCellData,
 } from '../types';
 import { convertOmmlNodeToLatex } from './omml-to-latex';
 import {
@@ -23,6 +29,8 @@ export interface ExtractedRawAsset {
   originalName: string;
   mimeType: string;
   buffer: Buffer;
+  width?: number | null;
+  height?: number | null;
   linkedQuestionTempId?: string;
   linkedGroupTempId?: string;
 }
@@ -81,6 +89,10 @@ export interface ParsedDocxExam {
   title: string;
   subject: string;
   grade: string;
+  contentCategory: ContentCategory;
+  periodicTerm: PeriodicTerm | null;
+  chapterName: string | null;
+  lessonName: string | null;
   semester: string;
   topic: string;
   durationMinutes: number;
@@ -93,6 +105,11 @@ export interface ParsedDocxExam {
   warnings: ParseWarning[];
   hasEssay: boolean;
   totalPoints: number;
+  formulaCount: number;
+  figureCount: number;
+  tableCount: number;
+  answeredQuestionCount: number;
+  rubricQuestionCount: number;
 }
 
 interface RelEntry {
@@ -376,7 +393,8 @@ function resolveWordMediaTarget(target: string): string {
 
 export async function parseStandardizedDocx(
   docxBuffer: Buffer,
-  originalFilename: string
+  originalFilename: string,
+  catalog?: CurriculumMap
 ): Promise<ParsedDocxExam> {
   let zip: JSZip;
   try {
@@ -435,16 +453,19 @@ export async function parseStandardizedDocx(
     mimeType: string;
     buffer: Buffer;
     assetType: ExtractedRawAsset['assetType'];
-  }): string => {
+  }): { tempId: string; width: number | null; height: number | null } => {
     const tempId = `asset_${assetSeq++}`;
+    const dims = probeImageDimensions(params.buffer, params.mimeType);
     assets.push({
       tempId,
       assetType: params.assetType,
       originalName: params.originalName,
       mimeType: params.mimeType,
       buffer: params.buffer,
+      width: dims.width,
+      height: dims.height,
     });
-    return tempId;
+    return { tempId, width: dims.width, height: dims.height };
   };
 
   const extractDrawingBlipRelIds = (nodes: XmlOrderedNode[]): string[] => {
@@ -513,7 +534,7 @@ export async function parseStandardizedDocx(
         displayMode: false,
       };
     } else if (extracted.svgFallback) {
-      const assetId = registerImageAsset({
+      const reg = registerImageAsset({
         originalName: `${(imgData?.entry.target.split('/').pop() || 'formula').replace(/\.\w+$/, '')}.svg`,
         mimeType: 'image/svg+xml',
         buffer: extracted.svgFallback,
@@ -522,12 +543,12 @@ export async function parseStandardizedDocx(
       block = {
         type: 'formula',
         latex: '',
-        assetId,
+        assetId: reg.tempId,
         needsReview: true,
       };
     } else if (imgData) {
       const mime = guessMimeType(imgData.entry.target);
-      const assetId = registerImageAsset({
+      const reg = registerImageAsset({
         originalName: imgData.entry.target.split('/').pop() || 'formula.bin',
         mimeType: mime,
         buffer: imgData.buf,
@@ -536,7 +557,7 @@ export async function parseStandardizedDocx(
       block = {
         type: 'formula',
         latex: '',
-        assetId,
+        assetId: reg.tempId,
         needsReview: true,
       };
     } else {
@@ -640,7 +661,7 @@ export async function parseStandardizedDocx(
                 finalName = origName.replace(/\.wmf$/i, '.svg');
               }
             }
-            const assetId = registerImageAsset({
+            const reg = registerImageAsset({
               originalName: finalName,
               mimeType: mime,
               buffer: buf,
@@ -649,8 +670,10 @@ export async function parseStandardizedDocx(
             out.push({
               block: {
                 type: 'image',
-                assetId,
+                assetId: reg.tempId,
                 alt: `Hình minh họa (${finalName})`,
+                ...(reg.width ? { width: reg.width } : {}),
+                ...(reg.height ? { height: reg.height } : {}),
               },
             });
           }
@@ -838,14 +861,16 @@ export async function parseStandardizedDocx(
   let examCode = '';
   let title = '';
   const subject = 'Toán';
-  let grade = '6';
-  let semester = 'Học kỳ 1';
-  let topic = 'Ôn tập tổng hợp';
+  let grade = '';
+  let semester = 'Chưa phân loại';
+  let topic = 'Chưa phân loại';
   let durationMinutes = 60;
   let schoolHeader = '';
   let teacherNote = '';
+  const collectedHeaderLines: string[] = [];
 
   const applyMetadataHeuristics = (txt: string) => {
+    collectedHeaderLines.push(txt);
     const codeMatch =
       txt.match(/\[\s*MÃ\s*ĐỀ\s*:\s*([^\]]+)\]/i) ||
       txt.match(/MÃ\s*ĐỀ\s*[:\-]\s*([A-Za-z0-9_.-]+)/i);
@@ -1362,7 +1387,7 @@ export async function parseStandardizedDocx(
         if (cleanedTitle) {
           title = cleanedTitle;
           const chMatch = cleanedTitle.match(/^CHUYÊN\s*ĐỀ\s*[:\-–]\s*(.+)$/i);
-          if (chMatch && topic === 'Ôn tập tổng hợp') {
+          if (chMatch && (topic === 'Chưa phân loại' || topic === 'Ôn tập tổng hợp')) {
             topic = chMatch[1]
               .replace(/\s*[-–]\s*TOÁN\s*\d+\s*$/i, '')
               .trim();
@@ -1891,8 +1916,34 @@ export async function parseStandardizedDocx(
         .slice(0, 48) || `DE_TOAN_${Date.now()}`;
   }
 
+  const detectedCls = detectExamClassification({
+    filename: originalFilename,
+    headerAndTitleText: `${schoolHeader}\n${title}\n${collectedHeaderLines.join('\n')}`,
+    catalog,
+  });
+
+  const finalGrade = detectedCls.grade || grade || '';
+  const contentCategory = detectedCls.contentCategory;
+  const periodicTerm = detectedCls.periodicTerm;
+  const chapterName = detectedCls.chapterName;
+  const lessonName = detectedCls.lessonName;
+
+  if (contentCategory === 'periodic' && periodicTerm) {
+    semester = PERIODIC_TERM_LABELS[periodicTerm];
+    if (topic === 'Chưa phân loại') {
+      topic = PERIODIC_TERM_LABELS[periodicTerm];
+    }
+  } else if (contentCategory === 'regular') {
+    if (semester === 'Chưa phân loại') {
+      semester = 'Ôn tập thường xuyên';
+    }
+    topic = lessonName || chapterName || (topic !== 'Chưa phân loại' ? topic : 'Ôn tập thường xuyên');
+  }
+
   if (!title) {
-    title = baseFilenameCode.replace(/[_-]+/g, ' ').trim() || `Đề ôn tập Toán Khối ${grade}`;
+    title =
+      baseFilenameCode.replace(/[_-]+/g, ' ').trim() ||
+      (finalGrade ? `Đề Toán Khối ${finalGrade}` : 'Đề Toán mới');
   }
 
   const hasEssay = questions.some((q) => q.questionType === 'essay');
@@ -1900,11 +1951,55 @@ export async function parseStandardizedDocx(
     questions.reduce((acc, q) => acc + (Number.isFinite(q.points) ? q.points : 0), 0).toFixed(2)
   );
 
+  // Count formulas, figures, tables, answer keys, rubrics across the exam
+  let formulaCount = 0;
+  let tableCount = 0;
+  const countBlocksStats = (blks: ContentBlock[]) => {
+    for (const b of blks) {
+      if (b.type === 'formula') formulaCount++;
+      else if (b.type === 'table') {
+        tableCount++;
+        for (const row of b.rows) {
+          for (const cell of row) countBlocksStats(cell.blocks);
+        }
+      }
+    }
+  };
+  for (const s of sections) countBlocksStats(s.sharedStemBlocks);
+  for (const g of groups) countBlocksStats(g.promptBlocks);
+  let answeredQuestionCount = 0;
+  let rubricQuestionCount = 0;
+  for (const q of questions) {
+    countBlocksStats(q.stemBlocks);
+    for (const c of q.choices) countBlocksStats(c.blocks);
+    for (const st of q.statements) countBlocksStats(st.blocks);
+    countBlocksStats(q.answerKey.rubricBlocks);
+    if (q.answerKey.rubricBlocks.length > 0) rubricQuestionCount++;
+    if (
+      q.answerKey.correctChoice ||
+      (q.answerKey.trueFalseKeys && Object.keys(q.answerKey.trueFalseKeys).length > 0) ||
+      (q.answerKey.acceptedShortAnswers && q.answerKey.acceptedShortAnswers.length > 0) ||
+      (q.questionType === 'essay' && q.answerKey.rubricBlocks.length > 0)
+    ) {
+      answeredQuestionCount++;
+    }
+  }
+  const figureCount = assets.filter(
+    (a) =>
+      a.assetType === 'question_image' ||
+      a.assetType === 'rubric_image' ||
+      a.assetType === 'unassigned_image'
+  ).length;
+
   return {
     examCode,
     title,
     subject,
-    grade,
+    grade: finalGrade,
+    contentCategory,
+    periodicTerm,
+    chapterName,
+    lessonName,
     semester,
     topic,
     durationMinutes,
@@ -1917,5 +2012,10 @@ export async function parseStandardizedDocx(
     warnings,
     hasEssay,
     totalPoints,
+    formulaCount,
+    figureCount,
+    tableCount,
+    answeredQuestionCount,
+    rubricQuestionCount,
   };
 }

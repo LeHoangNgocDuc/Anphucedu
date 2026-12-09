@@ -1,7 +1,17 @@
 import { createClient, type Client } from '@libsql/client';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_SHORT_ANSWER_CONFIG, type SystemSettings } from './types';
+import {
+  DEFAULT_CURRICULUM_CATALOG,
+  detectExamClassification,
+} from './curriculum';
+import {
+  DEFAULT_SHORT_ANSWER_CONFIG,
+  PERIODIC_TERM_LABELS,
+  type CurriculumMap,
+  type PeriodicTerm,
+  type SystemSettings,
+} from './types';
 
 let _client: Client | null = null;
 let _schemaPromise: Promise<void> | null = null;
@@ -94,9 +104,16 @@ const SCHEMA_STATEMENTS: string[] = [
     subject TEXT NOT NULL DEFAULT 'Toán',
     grade TEXT NOT NULL DEFAULT '6',
     semester TEXT NOT NULL DEFAULT 'Học kỳ 1',
-    topic TEXT NOT NULL DEFAULT 'Tổng hợp',
+    topic TEXT NOT NULL DEFAULT 'Chưa phân loại',
+    content_category TEXT NOT NULL DEFAULT 'unclassified',
+    periodic_term TEXT,
+    chapter_name TEXT,
+    lesson_name TEXT,
+    exam_instructions TEXT,
     duration_minutes INTEGER NOT NULL DEFAULT 60,
     status TEXT NOT NULL DEFAULT 'draft',
+    previous_status TEXT,
+    deleted_at TEXT,
     current_version_id TEXT,
     active_version_number INTEGER NOT NULL DEFAULT 1,
     allow_retake INTEGER NOT NULL DEFAULT 1,
@@ -354,6 +371,16 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON audit_logs(created_at DESC)`,
 ];
 
+const EXAMS_COLUMN_MIGRATIONS: Array<{ col: string; def: string }> = [
+  { col: 'content_category', def: `TEXT NOT NULL DEFAULT 'unclassified'` },
+  { col: 'periodic_term', def: `TEXT` },
+  { col: 'chapter_name', def: `TEXT` },
+  { col: 'lesson_name', def: `TEXT` },
+  { col: 'exam_instructions', def: `TEXT` },
+  { col: 'previous_status', def: `TEXT` },
+  { col: 'deleted_at', def: `TEXT` },
+];
+
 const DEFAULT_SETTINGS: SystemSettings = {
   autoPublishOnCleanImport: false,
   defaultScoreReleaseMode: 'immediate',
@@ -371,6 +398,98 @@ const DEFAULT_SETTINGS: SystemSettings = {
   shortAnswerRules: DEFAULT_SHORT_ANSWER_CONFIG,
 };
 
+async function runMigrationsAndBackfill(client: Client): Promise<void> {
+  // 1. Safe non-destructive column migrations on existing exams table
+  const infoRes = await client.execute(`PRAGMA table_info(exams)`);
+  const existingCols = new Set(infoRes.rows.map((r) => String(r.name)));
+
+  for (const mig of EXAMS_COLUMN_MIGRATIONS) {
+    if (!existingCols.has(mig.col)) {
+      await client.execute(`ALTER TABLE exams ADD COLUMN ${mig.col} ${mig.def}`);
+    }
+  }
+
+  await client.execute(
+    `CREATE INDEX IF NOT EXISTS idx_exams_classification
+     ON exams(status, grade, content_category, periodic_term, chapter_name, lesson_name)`
+  );
+
+  // 2. Fix any previously imported rubric_image assets so students can see solution figures after submitting
+  await client.execute({
+    sql: `UPDATE exam_assets SET access_level = 'public_exam' WHERE asset_type = 'rubric_image' AND access_level = 'teacher_only'`,
+    args: [],
+  });
+
+  // 3. Ensure default settings & unified curriculum catalog exist
+  const nowIso = new Date().toISOString();
+  const existingSettings = await client.execute({
+    sql: `SELECT key FROM system_settings WHERE key IN ('global', 'curriculum_catalog')`,
+    args: [],
+  });
+  const presentKeys = new Set(existingSettings.rows.map((r) => String(r.key)));
+
+  if (!presentKeys.has('global')) {
+    await client.execute({
+      sql: `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
+      args: ['global', JSON.stringify(DEFAULT_SETTINGS), nowIso],
+    });
+  }
+  if (!presentKeys.has('curriculum_catalog')) {
+    await client.execute({
+      sql: `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
+      args: ['curriculum_catalog', JSON.stringify(DEFAULT_CURRICULUM_CATALOG), nowIso],
+    });
+  }
+
+  // 4. Non-destructive backfill of classification for pre-existing exams that haven't been classified yet
+  const unclassifiedExams = await client.execute({
+    sql: `SELECT id, exam_code, title, grade, topic FROM exams
+          WHERE content_category = 'unclassified' AND periodic_term IS NULL AND chapter_name IS NULL`,
+    args: [],
+  });
+
+  for (const row of unclassifiedExams.rows) {
+    const detected = detectExamClassification({
+      filename: `${String(row.exam_code)}.docx`,
+      headerAndTitleText: `${String(row.title)}\nKhối ${String(row.grade)}\n${String(row.topic || '')}`,
+      catalog: DEFAULT_CURRICULUM_CATALOG,
+    });
+
+    if (detected.contentCategory !== 'unclassified') {
+      const derivedSemester =
+        detected.periodicTerm
+          ? PERIODIC_TERM_LABELS[detected.periodicTerm as PeriodicTerm]
+          : 'Ôn tập thường xuyên';
+      const derivedTopic =
+        detected.lessonName ||
+        detected.chapterName ||
+        (detected.periodicTerm ? PERIODIC_TERM_LABELS[detected.periodicTerm] : 'Chưa phân loại');
+
+      await client.execute({
+        sql: `UPDATE exams
+              SET grade = COALESCE(NULLIF(?, ''), grade),
+                  content_category = ?,
+                  periodic_term = ?,
+                  chapter_name = ?,
+                  lesson_name = ?,
+                  semester = ?,
+                  topic = ?
+              WHERE id = ?`,
+        args: [
+          detected.grade,
+          detected.contentCategory,
+          detected.periodicTerm,
+          detected.chapterName,
+          detected.lessonName,
+          derivedSemester,
+          derivedTopic,
+          String(row.id),
+        ],
+      });
+    }
+  }
+}
+
 export async function getDb(): Promise<Client> {
   const client = getRawClient();
   if (!_schemaPromise) {
@@ -378,16 +497,7 @@ export async function getDb(): Promise<Client> {
       for (const stmt of SCHEMA_STATEMENTS) {
         await client.execute(stmt);
       }
-      const existing = await client.execute({
-        sql: `SELECT value_json FROM system_settings WHERE key = ?`,
-        args: ['global'],
-      });
-      if (existing.rows.length === 0) {
-        await client.execute({
-          sql: `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
-          args: ['global', JSON.stringify(DEFAULT_SETTINGS), new Date().toISOString()],
-        });
-      }
+      await runMigrationsAndBackfill(client);
     })().catch((err) => {
       _schemaPromise = null;
       throw err;
@@ -395,6 +505,68 @@ export async function getDb(): Promise<Client> {
   }
   await _schemaPromise;
   return client;
+}
+
+export async function getCurriculumCatalog(): Promise<CurriculumMap> {
+  const db = await getDb();
+  const res = await db.execute({
+    sql: `SELECT value_json FROM system_settings WHERE key = 'curriculum_catalog' LIMIT 1`,
+    args: [],
+  });
+  if (res.rows.length === 0) return DEFAULT_CURRICULUM_CATALOG;
+  try {
+    const parsed = JSON.parse(String(res.rows[0].value_json)) as CurriculumMap;
+    return { ...DEFAULT_CURRICULUM_CATALOG, ...parsed };
+  } catch {
+    return DEFAULT_CURRICULUM_CATALOG;
+  }
+}
+
+export async function upsertCurriculumEntry(params: {
+  grade: string;
+  chapterName: string;
+  lessonName?: string | null;
+}): Promise<CurriculumMap> {
+  const catalog = await getCurriculumCatalog();
+  const g = params.grade.trim();
+  const cName = params.chapterName.trim();
+  const lName = (params.lessonName || '').trim();
+  if (!g || !cName) return catalog;
+
+  const gradeList = [...(catalog[g] || [])];
+  let chap = gradeList.find((c) => c.chapterName.toLowerCase() === cName.toLowerCase());
+  if (!chap) {
+    const m = cName.match(/Chương\s*(\d+)/i);
+    const nextNum = m ? Number(m[1]) : gradeList.length + 1;
+    chap = {
+      chapterNumber: nextNum,
+      chapterName: cName,
+      lessons: [],
+    };
+    gradeList.push(chap);
+  }
+
+  if (lName && !chap.lessons.some((l) => l.lessonName.toLowerCase() === lName.toLowerCase())) {
+    const bm = lName.match(/^Bài\s*(\d+)/i);
+    chap.lessons.push({
+      lessonCode: bm ? `B${bm[1]}` : `CUSTOM_${chap.lessons.length + 1}`,
+      lessonName: lName,
+    });
+  }
+
+  const updated: CurriculumMap = {
+    ...catalog,
+    [g]: gradeList,
+  };
+
+  const db = await getDb();
+  await db.execute({
+    sql: `INSERT INTO system_settings (key, value_json, updated_at)
+          VALUES ('curriculum_catalog', ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: [JSON.stringify(updated), new Date().toISOString()],
+  });
+  return updated;
 }
 
 export async function getSystemSettings(): Promise<SystemSettings> {

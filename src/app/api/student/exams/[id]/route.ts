@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getStudentSession } from '@/lib/auth';
 import { getDb, getSystemSettings } from '@/lib/db';
+import { PERIODIC_TERM_LABELS, type PeriodicTerm } from '@/lib/types';
 
 export async function GET(
   _req: NextRequest,
@@ -25,6 +26,19 @@ export async function GET(
     );
   }
   const exam = examRes.rows[0];
+  const nowIso = new Date().toISOString();
+  if (exam.open_at && String(exam.open_at) > nowIso) {
+    return NextResponse.json(
+      { error: 'Đề này chưa đến giờ mở theo lịch của giáo viên.' },
+      { status: 403 }
+    );
+  }
+  if (exam.close_at && String(exam.close_at) < nowIso) {
+    return NextResponse.json(
+      { error: 'Đề này đã kết thúc thời gian làm bài.' },
+      { status: 403 }
+    );
+  }
   const enableEssay = Number(exam.enable_essay) === 1;
   const versionId = String(exam.current_version_id);
 
@@ -70,13 +84,21 @@ export async function GET(
     }
   }
 
+  const pTerm = exam.periodic_term ? (String(exam.periodic_term) as PeriodicTerm) : null;
+
   return NextResponse.json({
     exam: {
       id: String(exam.id),
       examCode: String(exam.exam_code),
       title: String(exam.title),
       subject: String(exam.subject),
-      grade: String(exam.grade),
+      grade: String(exam.grade || ''),
+      contentCategory: String(exam.content_category || 'unclassified'),
+      periodicTerm: pTerm,
+      periodicLabel: pTerm ? PERIODIC_TERM_LABELS[pTerm] : null,
+      chapterName: exam.chapter_name ? String(exam.chapter_name) : null,
+      lessonName: exam.lesson_name ? String(exam.lesson_name) : null,
+      examInstructions: exam.exam_instructions ? String(exam.exam_instructions) : null,
       semester: String(exam.semester),
       topic: String(exam.topic),
       durationMinutes: Number(exam.duration_minutes),
