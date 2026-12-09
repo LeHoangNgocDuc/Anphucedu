@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+:root {
+  --brand-teal: #0d9488;
+  --brand-teal-dark: #0f766e;
+  --brand-ink: #0f172a;
+  --target-size: 28px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+html {
+  scroll-padding-top: 5rem;
+  scroll-padding-bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+}
+
+body {
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow-wrap: break-word;
+  line-height: 1.6;
+}
+
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
+p, li {
+  text-wrap: pretty;
+}
+
+img, svg, video {
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+/* Touch & accessible form controls per Modern Web Guidance */
+:where(button, select, textarea, input:not([type="checkbox"], [type="radio"])) {
+  min-block-size: var(--target-size);
+  font-size: max(1rem, 1em);
+}
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 3px solid #0d9488;
+  outline-offset: 2px;
+}
+
+input:user-invalid,
+select:user-invalid,
+textarea:user-invalid {
+  border-color: #dc2626;
+}
+
+/* Native modal dialog scroll containment per Modern Web Guidance */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Prevent math formulas from overflowing mobile screens */
+.math-inline-wrap {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: middle;
+  padding-block: 1px;
+}
+
+.math-display-wrap {
+  display: block;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.5rem;
+}
+
+.katex {
+  font-size: 1.08em;
+}
+
+/* Responsive keyboard-scrollable table region */
+.table-region {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+  border-radius: 0.75rem;
+}

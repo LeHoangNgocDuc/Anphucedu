@@ -1,0 +1,1907 @@
+import { XMLParser } from 'fast-xml-parser';
+import JSZip from 'jszip';
+import type {
+  ChoiceItem,
+  ContentBlock,
+  ParseWarning,
+  QuestionType,
+  SubStatementItem,
+  TableCellData,
+} from '../types';
+import { convertOmmlNodeToLatex } from './omml-to-latex';
+import {
+  convertWmfToSvg,
+  extractMathFromOleAndWmf,
+  validateKatexLatex,
+} from './wmf-mathtype';
+
+type XmlOrderedNode = Record<string, unknown>;
+
+export interface ExtractedRawAsset {
+  tempId: string;
+  assetType: 'question_image' | 'formula_image' | 'rubric_image' | 'unassigned_image';
+  originalName: string;
+  mimeType: string;
+  buffer: Buffer;
+  linkedQuestionTempId?: string;
+  linkedGroupTempId?: string;
+}
+
+export interface ExtractedQuestionGroup {
+  tempId: string;
+  sectionTempId: string;
+  title: string;
+  promptBlocks: ContentBlock[];
+  targetSectionQuestionNumbers?: number[];
+  orderIndex: number;
+}
+
+export interface ExtractedAnswerKey {
+  correctChoice?: 'A' | 'B' | 'C' | 'D' | null;
+  trueFalseKeys?: Record<'a' | 'b' | 'c' | 'd', boolean> | null;
+  acceptedShortAnswers?: string[] | null;
+  rubricBlocks: ContentBlock[];
+}
+
+export interface ExtractedQuestion {
+  tempId: string;
+  sectionTempId: string;
+  groupTempId?: string | null;
+  questionNumber: number;
+  sectionQuestionNumber: number;
+  questionLabel: string;
+  questionType: QuestionType;
+  points: number;
+  orderIndex: number;
+  isRequired: boolean;
+  stemBlocks: ContentBlock[];
+  choices: ChoiceItem[];
+  statements: SubStatementItem[];
+  answerHint?: string | null;
+  needsReview: boolean;
+  reviewNote?: string | null;
+  answerKey: ExtractedAnswerKey;
+}
+
+export interface ExtractedSection {
+  tempId: string;
+  partLabel: string;
+  title: string;
+  instructions: string;
+  sharedStemBlocks: ContentBlock[];
+  scoringRule: 'standard_mcq' | 'gdpt2018_true_false' | 'short_answer' | 'essay';
+  defaultQuestionType: QuestionType;
+  pointsPerQuestion: number;
+  totalPoints: number;
+  orderIndex: number;
+}
+
+export interface ParsedDocxExam {
+  examCode: string;
+  title: string;
+  subject: string;
+  grade: string;
+  semester: string;
+  topic: string;
+  durationMinutes: number;
+  schoolHeader: string;
+  teacherNote: string;
+  sections: ExtractedSection[];
+  groups: ExtractedQuestionGroup[];
+  questions: ExtractedQuestion[];
+  assets: ExtractedRawAsset[];
+  warnings: ParseWarning[];
+  hasEssay: boolean;
+  totalPoints: number;
+}
+
+interface RelEntry {
+  id: string;
+  type: string;
+  target: string;
+}
+
+interface NumberingInfo {
+  questionNumIds: Set<string>;
+}
+
+interface StyledRunToken {
+  block: ContentBlock;
+  color?: string;
+  highlight?: string;
+}
+
+interface ParsedParagraph {
+  kind: 'p';
+  numId?: string;
+  ilvl?: string;
+  pStyle?: string;
+  tokens: StyledRunToken[];
+  blocks: ContentBlock[];
+  plainText: string;
+}
+
+interface ParsedTable {
+  kind: 'tbl';
+  rows: TableCellData[][];
+  plainRows: string[][];
+}
+
+type BodyItem = ParsedParagraph | ParsedTable;
+
+function localTag(tagName: string): string {
+  const idx = tagName.indexOf(':');
+  return idx === -1 ? tagName : tagName.slice(idx + 1);
+}
+
+function getAttrs(node: XmlOrderedNode): Record<string, string> {
+  const raw = node[':@'];
+  if (!raw || typeof raw !== 'object') return {};
+  return raw as Record<string, string>;
+}
+
+function getAttr(node: XmlOrderedNode, localAttrName: string): string | undefined {
+  const attrs = getAttrs(node);
+  for (const [k, v] of Object.entries(attrs)) {
+    const clean = k.startsWith('@_') ? k.slice(2) : k;
+    if (clean === localAttrName || clean.endsWith(`:${localAttrName}`)) {
+      return String(v);
+    }
+  }
+  return undefined;
+}
+
+function guessMimeType(filename: string): string {
+  const ext = filename.toLowerCase().split('.').pop() || '';
+  switch (ext) {
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'gif':
+      return 'image/gif';
+    case 'webp':
+      return 'image/webp';
+    case 'svg':
+      return 'image/svg+xml';
+    case 'wmf':
+      return 'image/x-wmf';
+    case 'emf':
+      return 'image/x-emf';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function formulaToComparableText(latex: string): string {
+  return latex
+    .replace(/\\text\{([^{}]*)\}/g, '$1')
+    .replace(/\\dfrac\{([^{}]+)\}\{([^{}]+)\}/g, '$1/$2')
+    .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1/$2')
+    .replace(/\\,/g, '')
+    .replace(/\\cdot/g, '*')
+    .trim();
+}
+
+export function blocksToPlainText(blocks: ContentBlock[]): string {
+  const parts: string[] = [];
+  for (const b of blocks) {
+    if (b.type === 'text') {
+      parts.push(b.text);
+    } else if (b.type === 'formula') {
+      parts.push(formulaToComparableText(b.latex || b.fallbackText || ''));
+    } else if (b.type === 'line_break') {
+      parts.push('\n');
+    } else if (b.type === 'table') {
+      for (const r of b.rows) {
+        parts.push(r.map((c) => blocksToPlainText(c.blocks)).join(' | '));
+      }
+    }
+  }
+  return parts.join('').replace(/\u00a0/g, ' ');
+}
+
+function splitInlineLatexInText(
+  text: string,
+  fmt: {
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    superscript?: boolean;
+    subscript?: boolean;
+  }
+): ContentBlock[] {
+  // Detects explicit $...$ or $$...$$ inline TeX if a Word doc used plain text LaTeX
+  if (!text.includes('$') && !text.includes('\\(')) {
+    return [{ type: 'text', text, ...fmt }];
+  }
+  const regex = /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\))/g;
+  const out: ContentBlock[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      out.push({ type: 'text', text: text.slice(lastIdx, match.index), ...fmt });
+    }
+    const token = match[0];
+    const isDisplay = token.startsWith('$$');
+    const inner = isDisplay
+      ? token.slice(2, -2).trim()
+      : token.startsWith('\\(')
+      ? token.slice(2, -2).trim()
+      : token.slice(1, -1).trim();
+    if (inner && validateKatexLatex(inner, isDisplay)) {
+      out.push({ type: 'formula', latex: inner, displayMode: isDisplay });
+    } else {
+      out.push({ type: 'text', text: token, ...fmt });
+    }
+    lastIdx = match.index + token.length;
+  }
+  if (lastIdx < text.length) {
+    out.push({ type: 'text', text: text.slice(lastIdx), ...fmt });
+  }
+  return out;
+}
+
+function mergeAdjacentTextBlocks(blocks: ContentBlock[]): ContentBlock[] {
+  const merged: ContentBlock[] = [];
+  for (const b of blocks) {
+    if (b.type === 'text') {
+      if (!b.text) continue;
+      const prev = merged[merged.length - 1];
+      if (
+        prev &&
+        prev.type === 'text' &&
+        Boolean(prev.bold) === Boolean(b.bold) &&
+        Boolean(prev.italic) === Boolean(b.italic) &&
+        Boolean(prev.underline) === Boolean(b.underline) &&
+        Boolean(prev.superscript) === Boolean(b.superscript) &&
+        Boolean(prev.subscript) === Boolean(b.subscript)
+      ) {
+        prev.text += b.text;
+        continue;
+      }
+    }
+    merged.push(b);
+  }
+  return merged;
+}
+
+function trimBlocksWhitespace(blocks: ContentBlock[]): ContentBlock[] {
+  const cloned = mergeAdjacentTextBlocks(blocks.map((b) => ({ ...b })));
+  while (cloned.length > 0) {
+    const first = cloned[0];
+    if (first.type === 'line_break') {
+      cloned.shift();
+    } else if (first.type === 'text') {
+      first.text = first.text.replace(/^[\s\t]+/, '');
+      if (!first.text) cloned.shift();
+      else break;
+    } else {
+      break;
+    }
+  }
+  while (cloned.length > 0) {
+    const last = cloned[cloned.length - 1];
+    if (last.type === 'line_break') {
+      cloned.pop();
+    } else if (last.type === 'text') {
+      last.text = last.text.replace(/[\s\t]+$/, '');
+      if (!last.text) cloned.pop();
+      else break;
+    } else {
+      break;
+    }
+  }
+  return cloned;
+}
+
+async function parseRelationships(zip: JSZip): Promise<Map<string, RelEntry>> {
+  const map = new Map<string, RelEntry>();
+  const relFile = zip.file('word/_rels/document.xml.rels');
+  if (!relFile) return map;
+  const xmlText = await relFile.async('string');
+  const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: '@_',
+  });
+  const parsed = parser.parse(xmlText);
+  const root = parsed?.Relationships?.Relationship;
+  const list = Array.isArray(root) ? root : root ? [root] : [];
+  for (const r of list) {
+    const id = r['@_Id'];
+    const type = String(r['@_Type'] || '').split('/').pop() || '';
+    const target = String(r['@_Target'] || '');
+    if (id && target) {
+      map.set(id, { id, type, target });
+    }
+  }
+  return map;
+}
+
+async function parseNumberingInfo(zip: JSZip): Promise<NumberingInfo> {
+  const questionNumIds = new Set<string>();
+  const numFile = zip.file('word/numbering.xml');
+  if (!numFile) return { questionNumIds };
+  try {
+    const xmlText = await numFile.async('string');
+    const parser = new XMLParser({
+      ignoreAttributes: false,
+      attributeNamePrefix: '@_',
+    });
+    const parsed = parser.parse(xmlText);
+    const numbering = parsed?.['w:numbering'] || parsed?.numbering;
+    if (!numbering) return { questionNumIds };
+
+    const abstractMap = new Map<string, string>();
+    const absListRaw = numbering['w:abstractNum'] || numbering.abstractNum;
+    const absList = Array.isArray(absListRaw) ? absListRaw : absListRaw ? [absListRaw] : [];
+    for (const abs of absList) {
+      const absId = String(abs['@_w:abstractNumId'] ?? abs['@_abstractNumId'] ?? '');
+      const lvlsRaw = abs['w:lvl'] || abs.lvl;
+      const lvls = Array.isArray(lvlsRaw) ? lvlsRaw : lvlsRaw ? [lvlsRaw] : [];
+      for (const lvl of lvls) {
+        const ilvl = String(lvl['@_w:ilvl'] ?? lvl['@_ilvl'] ?? '');
+        if (ilvl === '0') {
+          const lvlTextObj = lvl['w:lvlText'] || lvl.lvlText;
+          const lvlText = String(lvlTextObj?.['@_w:val'] ?? lvlTextObj?.['@_val'] ?? '');
+          abstractMap.set(absId, lvlText);
+        }
+      }
+    }
+
+    const numsRaw = numbering['w:num'] || numbering.num;
+    const nums = Array.isArray(numsRaw) ? numsRaw : numsRaw ? [numsRaw] : [];
+    for (const num of nums) {
+      const numId = String(num['@_w:numId'] ?? num['@_numId'] ?? '');
+      const absObj = num['w:abstractNumId'] || num.abstractNumId;
+      const absId = String(absObj?.['@_w:val'] ?? absObj?.['@_val'] ?? '');
+      const lvlText = abstractMap.get(absId) || '';
+      if (/câu\s*%1|bài\s*%1/i.test(lvlText)) {
+        questionNumIds.add(numId);
+      }
+    }
+  } catch {
+    // ignore malformed numbering.xml
+  }
+  return { questionNumIds };
+}
+
+function resolveWordMediaTarget(target: string): string {
+  if (target.startsWith('/')) return target.slice(1);
+  if (target.startsWith('word/')) return target;
+  return `word/${target.replace(/^\.\//, '')}`;
+}
+
+export async function parseStandardizedDocx(
+  docxBuffer: Buffer,
+  originalFilename: string
+): Promise<ParsedDocxExam> {
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(docxBuffer);
+  } catch {
+    throw new Error(
+      `Tệp "${originalFilename}" không phải là file Word (.docx) hợp lệ hoặc tệp đã bị hỏng.`
+    );
+  }
+
+  const docXmlFile = zip.file('word/document.xml');
+  if (!docXmlFile) {
+    throw new Error(
+      `Tệp "${originalFilename}" thiếu cấu trúc word/document.xml của định dạng Word (.docx). Nếu đang dùng .doc cũ (Word 97-2003), vui lòng lưu lại dưới dạng .docx.`
+    );
+  }
+
+  const [rels, numberingInfo, docXml] = await Promise.all([
+    parseRelationships(zip),
+    parseNumberingInfo(zip),
+    docXmlFile.async('string'),
+  ]);
+
+  const xmlParser = new XMLParser({
+    preserveOrder: true,
+    ignoreAttributes: false,
+    attributeNamePrefix: '@_',
+    trimValues: false,
+    parseTagValue: false,
+  });
+
+  const orderedDoc = xmlParser.parse(docXml) as XmlOrderedNode[];
+  const assets: ExtractedRawAsset[] = [];
+  const warnings: ParseWarning[] = [];
+  const mediaCache = new Map<string, Buffer>();
+  const mathCache = new Map<string, ContentBlock>();
+
+  const readZipBuffer = async (relId: string | undefined): Promise<{ entry: RelEntry; buf: Buffer } | null> => {
+    if (!relId) return null;
+    const rel = rels.get(relId);
+    if (!rel) return null;
+    const zipPath = resolveWordMediaTarget(rel.target);
+    let buf = mediaCache.get(zipPath);
+    if (!buf) {
+      const f = zip.file(zipPath);
+      if (!f) return null;
+      buf = await f.async('nodebuffer');
+      mediaCache.set(zipPath, buf);
+    }
+    return { entry: rel, buf };
+  };
+
+  let assetSeq = 1;
+  const registerImageAsset = (params: {
+    originalName: string;
+    mimeType: string;
+    buffer: Buffer;
+    assetType: ExtractedRawAsset['assetType'];
+  }): string => {
+    const tempId = `asset_${assetSeq++}`;
+    assets.push({
+      tempId,
+      assetType: params.assetType,
+      originalName: params.originalName,
+      mimeType: params.mimeType,
+      buffer: params.buffer,
+    });
+    return tempId;
+  };
+
+  const extractDrawingBlipRelIds = (nodes: XmlOrderedNode[]): string[] => {
+    const ids: string[] = [];
+    const walk = (arr: XmlOrderedNode[]) => {
+      for (const n of arr) {
+        for (const [k, v] of Object.entries(n)) {
+          if (k === ':@' || k === '#text') continue;
+          const lt = localTag(k);
+          // Avoid duplicating drawings inside mc:AlternateContent (only walk mc:Choice, skip mc:Fallback!)
+          if (lt === 'Fallback') continue;
+          if (lt === 'blip') {
+            const embed = getAttr(n, 'embed') || getAttr(n, 'link');
+            if (embed) ids.push(embed);
+          } else if (lt === 'imagedata') {
+            const id = getAttr(n, 'id');
+            if (id) ids.push(id);
+          }
+          if (Array.isArray(v)) walk(v as XmlOrderedNode[]);
+        }
+      }
+    };
+    walk(nodes);
+    return ids;
+  };
+
+  const parseOleEquationNode = async (objChildren: XmlOrderedNode[]): Promise<ContentBlock | null> => {
+    let imgRelId: string | undefined;
+    let oleRelId: string | undefined;
+
+    const walk = (arr: XmlOrderedNode[]) => {
+      for (const n of arr) {
+        for (const [k, v] of Object.entries(n)) {
+          if (k === ':@' || k === '#text') continue;
+          const lt = localTag(k);
+          if (lt === 'imagedata') {
+            imgRelId = getAttr(n, 'id') || imgRelId;
+          } else if (lt === 'OLEObject') {
+            oleRelId = getAttr(n, 'id') || oleRelId;
+          }
+          if (Array.isArray(v)) walk(v as XmlOrderedNode[]);
+        }
+      }
+    };
+    walk(objChildren);
+
+    const cacheKey = `${imgRelId || ''}|${oleRelId || ''}`;
+    const cached = mathCache.get(cacheKey);
+    if (cached) return { ...cached };
+
+    const [imgData, oleData] = await Promise.all([
+      readZipBuffer(imgRelId),
+      readZipBuffer(oleRelId),
+    ]);
+
+    const extracted = extractMathFromOleAndWmf({
+      wmfBuffer: imgData?.buf ?? null,
+      oleBuffer: oleData?.buf ?? null,
+    });
+
+    let block: ContentBlock;
+    if (extracted.latex && extracted.isValidKatex) {
+      block = {
+        type: 'formula',
+        latex: extracted.latex,
+        displayMode: false,
+      };
+    } else if (extracted.svgFallback) {
+      const assetId = registerImageAsset({
+        originalName: `${(imgData?.entry.target.split('/').pop() || 'formula').replace(/\.\w+$/, '')}.svg`,
+        mimeType: 'image/svg+xml',
+        buffer: extracted.svgFallback,
+        assetType: 'formula_image',
+      });
+      block = {
+        type: 'formula',
+        latex: '',
+        assetId,
+        needsReview: true,
+      };
+    } else if (imgData) {
+      const mime = guessMimeType(imgData.entry.target);
+      const assetId = registerImageAsset({
+        originalName: imgData.entry.target.split('/').pop() || 'formula.bin',
+        mimeType: mime,
+        buffer: imgData.buf,
+        assetType: 'formula_image',
+      });
+      block = {
+        type: 'formula',
+        latex: '',
+        assetId,
+        needsReview: true,
+      };
+    } else {
+      block = {
+        type: 'formula',
+        latex: '',
+        fallbackText: '[Công thức cần kiểm tra]',
+        needsReview: true,
+      };
+    }
+
+    mathCache.set(cacheKey, block);
+    return { ...block };
+  };
+
+  const parseRunNode = async (runChildren: XmlOrderedNode[]): Promise<StyledRunToken[]> => {
+    let bold = false;
+    let italic = false;
+    let underline = false;
+    let superscript = false;
+    let subscript = false;
+    let color: string | undefined;
+    let highlight: string | undefined;
+
+    for (const ch of runChildren) {
+      for (const [k, v] of Object.entries(ch)) {
+        if (k === ':@' || k === '#text') continue;
+        if (localTag(k) === 'rPr' && Array.isArray(v)) {
+          for (const pr of v as XmlOrderedNode[]) {
+            for (const [pk] of Object.entries(pr)) {
+              if (pk === ':@' || pk === '#text') continue;
+              const plt = localTag(pk);
+              const val = getAttr(pr, 'val');
+              if (plt === 'b' && val !== '0' && val !== 'false') bold = true;
+              if (plt === 'i' && val !== '0' && val !== 'false') italic = true;
+              if (plt === 'u' && val !== 'none' && val !== '0' && val !== 'false') underline = true;
+              if (plt === 'vertAlign') {
+                if (val === 'superscript') superscript = true;
+                if (val === 'subscript') subscript = true;
+              }
+              if (plt === 'color' && val && val !== 'auto' && val !== '000000') {
+                color = val.toUpperCase();
+              }
+              if (plt === 'highlight' && val && val !== 'none') {
+                highlight = val;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const out: StyledRunToken[] = [];
+    const fmt = {
+      ...(bold ? { bold: true } : {}),
+      ...(italic ? { italic: true } : {}),
+      ...(underline ? { underline: true } : {}),
+      ...(superscript ? { superscript: true } : {}),
+      ...(subscript ? { subscript: true } : {}),
+    };
+
+    for (const ch of runChildren) {
+      for (const [k, v] of Object.entries(ch)) {
+        if (k === ':@' || k === '#text') continue;
+        const lt = localTag(k);
+        const arr = Array.isArray(v) ? (v as XmlOrderedNode[]) : [];
+
+        if (lt === 'rPr') continue;
+
+        if (lt === 't') {
+          const txt = arr
+            .map((c) => ('#text' in c && c['#text'] !== undefined ? String(c['#text']) : ''))
+            .join('');
+          if (txt) {
+            for (const blk of splitInlineLatexInText(txt, fmt)) {
+              out.push({ block: blk, color, highlight });
+            }
+          }
+        } else if (lt === 'tab') {
+          out.push({ block: { type: 'text', text: '\t' }, color, highlight });
+        } else if (lt === 'br' || lt === 'cr') {
+          out.push({ block: { type: 'line_break' } });
+        } else if (lt === 'object') {
+          const mathBlk = await parseOleEquationNode(arr);
+          if (mathBlk) out.push({ block: mathBlk });
+        } else if (lt === 'drawing' || lt === 'pict' || lt === 'AlternateContent') {
+          // Check if pict actually contains an OLEObject (handled under object usually, but guard anyway)
+          const relIds = extractDrawingBlipRelIds([ch]);
+          for (const rid of relIds) {
+            const media = await readZipBuffer(rid);
+            if (!media) continue;
+            const origName = media.entry.target.split('/').pop() || 'figure.png';
+            let mime = guessMimeType(origName);
+            let buf = media.buf;
+            let finalName = origName;
+            if (mime === 'image/x-wmf') {
+              const svg = convertWmfToSvg(buf);
+              if (svg) {
+                buf = svg;
+                mime = 'image/svg+xml';
+                finalName = origName.replace(/\.wmf$/i, '.svg');
+              }
+            }
+            const assetId = registerImageAsset({
+              originalName: finalName,
+              mimeType: mime,
+              buffer: buf,
+              assetType: 'question_image',
+            });
+            out.push({
+              block: {
+                type: 'image',
+                assetId,
+                alt: `Hình minh họa (${finalName})`,
+              },
+            });
+          }
+        }
+      }
+    }
+
+    return out;
+  };
+
+  const parseParagraphNode = async (pChildren: XmlOrderedNode[]): Promise<ParsedParagraph> => {
+    let numId: string | undefined;
+    let ilvl: string | undefined;
+    let pStyle: string | undefined;
+    const tokens: StyledRunToken[] = [];
+
+    const walkInline = async (nodes: XmlOrderedNode[]) => {
+      for (const n of nodes) {
+        for (const [k, v] of Object.entries(n)) {
+          if (k === ':@' || k === '#text') continue;
+          const lt = localTag(k);
+          const arr = Array.isArray(v) ? (v as XmlOrderedNode[]) : [];
+
+          if (lt === 'pPr') {
+            for (const ppr of arr) {
+              for (const [pk, pv] of Object.entries(ppr)) {
+                if (pk === ':@' || pk === '#text') continue;
+                const plt = localTag(pk);
+                if (plt === 'pStyle') {
+                  pStyle = getAttr(ppr, 'val');
+                } else if (plt === 'numPr' && Array.isArray(pv)) {
+                  for (const np of pv as XmlOrderedNode[]) {
+                    for (const [nk] of Object.entries(np)) {
+                      if (nk === ':@' || nk === '#text') continue;
+                      if (localTag(nk) === 'numId') numId = getAttr(np, 'val');
+                      if (localTag(nk) === 'ilvl') ilvl = getAttr(np, 'val');
+                    }
+                  }
+                }
+              }
+            }
+          } else if (lt === 'r') {
+            const runTokens = await parseRunNode(arr);
+            tokens.push(...runTokens);
+          } else if (lt === 'oMathPara' || lt === 'oMath') {
+            const isDisplay = lt === 'oMathPara';
+            const converted = convertOmmlNodeToLatex(arr, isDisplay);
+            tokens.push({
+              block: {
+                type: 'formula',
+                latex: converted.latex,
+                displayMode: isDisplay,
+                needsReview: converted.needsReview,
+              },
+            });
+          } else if (lt === 'hyperlink' || lt === 'smartTag' || lt === 'ins' || lt === 'sdtContent') {
+            await walkInline(arr);
+          } else if (lt === 'AlternateContent') {
+            // Walk only mc:Choice
+            for (const sub of arr) {
+              for (const [sk, sv] of Object.entries(sub)) {
+                if (localTag(sk) === 'Choice' && Array.isArray(sv)) {
+                  await walkInline(sv as XmlOrderedNode[]);
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+
+    await walkInline(pChildren);
+    const blocks = mergeAdjacentTextBlocks(tokens.map((t) => t.block));
+    const plainText = blocksToPlainText(blocks).trim();
+    return {
+      kind: 'p',
+      numId,
+      ilvl,
+      pStyle,
+      tokens,
+      blocks,
+      plainText,
+    };
+  };
+
+  const parseTableNode = async (tblChildren: XmlOrderedNode[]): Promise<ParsedTable> => {
+    const rows: TableCellData[][] = [];
+    const plainRows: string[][] = [];
+
+    for (const ch of tblChildren) {
+      for (const [k, v] of Object.entries(ch)) {
+        if (k === ':@' || k === '#text') continue;
+        if (localTag(k) === 'tr' && Array.isArray(v)) {
+          const rowCells: TableCellData[] = [];
+          const rowPlain: string[] = [];
+          for (const trChild of v as XmlOrderedNode[]) {
+            for (const [tk, tv] of Object.entries(trChild)) {
+              if (tk === ':@' || tk === '#text') continue;
+              if (localTag(tk) === 'tc' && Array.isArray(tv)) {
+                let colspan: number | undefined;
+                const cellBlocks: ContentBlock[] = [];
+                let firstPara = true;
+                for (const tcChild of tv as XmlOrderedNode[]) {
+                  for (const [ck, cv] of Object.entries(tcChild)) {
+                    if (ck === ':@' || ck === '#text') continue;
+                    const clt = localTag(ck);
+                    const carr = Array.isArray(cv) ? (cv as XmlOrderedNode[]) : [];
+                    if (clt === 'tcPr') {
+                      for (const pr of carr) {
+                        for (const [prk] of Object.entries(pr)) {
+                          if (localTag(prk) === 'gridSpan') {
+                            const gs = Number(getAttr(pr, 'val') || '1');
+                            if (gs > 1) colspan = gs;
+                          }
+                        }
+                      }
+                    } else if (clt === 'p') {
+                      const p = await parseParagraphNode(carr);
+                      if (p.blocks.length > 0) {
+                        if (!firstPara) cellBlocks.push({ type: 'line_break' });
+                        cellBlocks.push(...p.blocks);
+                        firstPara = false;
+                      }
+                    }
+                  }
+                }
+                const cleaned = trimBlocksWhitespace(cellBlocks);
+                rowCells.push({
+                  blocks: cleaned,
+                  ...(colspan ? { colspan } : {}),
+                });
+                rowPlain.push(blocksToPlainText(cleaned).trim());
+              }
+            }
+          }
+          if (rowCells.length > 0) {
+            rows.push(rowCells);
+            plainRows.push(rowPlain);
+          }
+        }
+      }
+    }
+
+    return { kind: 'tbl', rows, plainRows };
+  };
+
+  // Locate w:document -> w:body
+  let bodyChildren: XmlOrderedNode[] = [];
+  for (const top of orderedDoc) {
+    for (const [k, v] of Object.entries(top)) {
+      if (localTag(k) === 'document' && Array.isArray(v)) {
+        for (const dChild of v as XmlOrderedNode[]) {
+          for (const [dk, dv] of Object.entries(dChild)) {
+            if (localTag(dk) === 'body' && Array.isArray(dv)) {
+              bodyChildren = dv as XmlOrderedNode[];
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const bodyItems: BodyItem[] = [];
+  for (const bNode of bodyChildren) {
+    for (const [k, v] of Object.entries(bNode)) {
+      if (k === ':@' || k === '#text') continue;
+      const lt = localTag(k);
+      const arr = Array.isArray(v) ? (v as XmlOrderedNode[]) : [];
+      if (lt === 'p') {
+        bodyItems.push(await parseParagraphNode(arr));
+      } else if (lt === 'tbl') {
+        bodyItems.push(await parseTableNode(arr));
+      }
+    }
+  }
+
+  // =========================================================================
+  // METADATA & STRUCTURAL STATE MACHINE
+  // =========================================================================
+  const baseFilenameCode = originalFilename
+    .replace(/\.docx$/i, '')
+    .replace(/(_dap_an|-dap-an|\s+dap\s+an)$/i, '')
+    .trim();
+
+  let examCode = '';
+  let title = '';
+  const subject = 'Toán';
+  let grade = '6';
+  let semester = 'Học kỳ 1';
+  let topic = 'Ôn tập tổng hợp';
+  let durationMinutes = 60;
+  let schoolHeader = '';
+  let teacherNote = '';
+
+  const applyMetadataHeuristics = (txt: string) => {
+    const codeMatch =
+      txt.match(/\[\s*MÃ\s*ĐỀ\s*:\s*([^\]]+)\]/i) ||
+      txt.match(/MÃ\s*ĐỀ\s*[:\-]\s*([A-Za-z0-9_.-]+)/i);
+    if (codeMatch && !examCode) {
+      examCode = codeMatch[1].replace(/[).,\s]+$/g, '').trim();
+    }
+
+    const gradeMatch =
+      txt.match(/\[\s*KHỐI\s*:\s*(\d{1,2})\s*\]/i) ||
+      txt.match(/\b(?:TOÁN|LỚP|KHỐI)\s*(1[0-2]|[6-9])\b/i);
+    if (gradeMatch) {
+      grade = gradeMatch[1];
+    }
+
+    if (/CUỐI\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:II|2)|CKII|HK\s*2|HỌC\s*K[ÌỲ]\s*(?:II|2)/i.test(txt)) {
+      semester = 'Học kỳ 2';
+    } else if (/GIỮA\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:II|2)|GKII/i.test(txt)) {
+      semester = 'Giữa học kỳ 2';
+    } else if (/CUỐI\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:I|1)\b|CKI\b|HK\s*1|HỌC\s*K[ÌỲ]\s*(?:I|1)\b/i.test(txt)) {
+      semester = 'Học kỳ 1';
+    } else if (/GIỮA\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:I|1)\b|GKI\b/i.test(txt)) {
+      semester = 'Giữa học kỳ 1';
+    } else if (/VÀO\s*(?:LỚP\s*)?10|TUYỂN\s*SINH\s*10/i.test(txt)) {
+      semester = 'Ôn thi vào 10';
+    } else if (/TỐT\s*NGHIỆP\s*THPT|THPT\s*QUỐC\s*GIA/i.test(txt)) {
+      semester = 'Ôn thi THPT';
+    }
+
+    const durMatch =
+      txt.match(/\[\s*THỜI\s*GIAN\s*:\s*(\d{1,3})/i) ||
+      txt.match(/Thời\s*gian(?:\s*làm\s*bài)?\s*[:\-]?\s*(\d{2,3})\s*phút/i);
+    if (durMatch) {
+      const mins = Number(durMatch[1]);
+      if (mins >= 5 && mins <= 300) durationMinutes = mins;
+    }
+
+    const topicMatch = txt.match(/\[\s*CHỦ\s*ĐỀ\s*:\s*([^\]]+)\]/i);
+    if (topicMatch) {
+      topic = topicMatch[1].trim();
+    }
+  };
+
+  // Inspect top header table if bodyItems[0] is a header metadata table (1-2 rows, 2 cols)
+  let startIndex = 0;
+  if (
+    bodyItems.length > 0 &&
+    bodyItems[0].kind === 'tbl' &&
+    bodyItems[0].plainRows.length <= 2 &&
+    bodyItems[0].plainRows[0]?.length === 2
+  ) {
+    const leftTxt = bodyItems[0].plainRows.map((r) => r[0] || '').join('\n').trim();
+    const rightTxt = bodyItems[0].plainRows.map((r) => r[1] || '').join('\n').trim();
+    if (/EDUCATION|TRƯỜNG|PHÒNG\s*GD|SỞ\s*GD|ĐỀ\s*(?:ÔN\s*TẬP|KIỂM\s*TRA|THI)/i.test(leftTxt + ' ' + rightTxt)) {
+      schoolHeader = leftTxt.replace(/\s*\n\s*/g, ' — ').trim();
+      applyMetadataHeuristics(leftTxt + '\n' + rightTxt);
+
+      // Remove assets inside header logo cell so school logo isn't flagged as unassigned figure
+      const headerAssetIds = new Set<string>();
+      for (const row of bodyItems[0].rows) {
+        for (const cell of row) {
+          for (const blk of cell.blocks) {
+            if (blk.type === 'image') headerAssetIds.add(blk.assetId);
+          }
+        }
+      }
+      if (headerAssetIds.size > 0) {
+        for (let i = assets.length - 1; i >= 0; i--) {
+          if (headerAssetIds.has(assets[i].tempId)) {
+            assets.splice(i, 1);
+          }
+        }
+      }
+
+      const cleanedRight = rightTxt
+        .replace(/^\s*ĐÁP\s*ÁN\s+/i, '')
+        .replace(/\(?\s*MÃ\s*ĐỀ\s*[:\-][^)\n]+\)?\.?/gi, '')
+        .replace(/\s*\n\s*/g, ' — ')
+        .trim();
+      if (cleanedRight) {
+        title = cleanedRight;
+      }
+      startIndex = 1;
+    }
+  }
+
+  const sections: ExtractedSection[] = [];
+  const groups: ExtractedQuestionGroup[] = [];
+  const questions: ExtractedQuestion[] = [];
+
+  // Answer table stores per sectionTempId -> sectionQuestionNumber (or global key)
+  const mcqTableAnswers = new Map<string, Map<number, 'A' | 'B' | 'C' | 'D'>>();
+  const tfTableAnswers = new Map<string, Map<number, Record<'a' | 'b' | 'c' | 'd', boolean>>>();
+  const saTableAnswers = new Map<string, Map<number, string[]>>();
+  const globalMcqAnswers = new Map<number, 'A' | 'B' | 'C' | 'D'>();
+
+  let currentSection: ExtractedSection | null = null;
+  let currentGroup: ExtractedQuestionGroup | null = null;
+  let groupRemainingCount = 0;
+  let currentQuestion: ExtractedQuestion | null = null;
+  let inAnswerTableZone = false;
+  let inEndOfDocAnswerZone = false;
+  let inSolution = false;
+  let globalQCounter = 0;
+  const sectionQCounters = new Map<string, number>();
+
+  const ensureSection = (): ExtractedSection => {
+    if (currentSection) return currentSection;
+    const sec: ExtractedSection = {
+      tempId: `sec_${sections.length + 1}`,
+      partLabel: 'PHẦN I',
+      title: 'Câu trắc nghiệm nhiều phương án lựa chọn',
+      instructions: '',
+      sharedStemBlocks: [],
+      scoringRule: 'standard_mcq',
+      defaultQuestionType: 'multiple_choice',
+      pointsPerQuestion: 0.25,
+      totalPoints: 0,
+      orderIndex: sections.length,
+    };
+    sections.push(sec);
+    currentSection = sec;
+    return sec;
+  };
+
+  const detectSectionHeader = (plain: string): ExtractedSection | null => {
+    const norm = plain.replace(/\s+/g, ' ').trim();
+    const m = norm.match(
+      /^(PHẦN\s*(?:I{1,3}V?|IV|[1-4])|[I]{1,3}V?\.)\s*[.:\-–]?\s*(.+)$/i
+    );
+    if (!m) return null;
+    const rawPart = m[1].replace(/\.$/, '').toUpperCase();
+    const rest = m[2].trim();
+    if (!/TRẮC\s*NGHIỆM|ĐÚNG\s*[\/\-]?\s*SAI|TRẢ\s*LỜI\s*NGẮN|TỰ\s*LUẬN|NHIỀU\s*PHƯƠNG\s*ÁN/i.test(rest)) {
+      return null;
+    }
+
+    let scoringRule: ExtractedSection['scoringRule'] = 'standard_mcq';
+    let defaultQuestionType: QuestionType = 'multiple_choice';
+    let pointsPerQuestion = 0.25;
+
+    if (/ĐÚNG\s*[\/\-]?\s*SAI/i.test(rest)) {
+      scoringRule = 'gdpt2018_true_false';
+      defaultQuestionType = 'true_false';
+      pointsPerQuestion = 1.0;
+    } else if (/TRẢ\s*LỜI\s*NGẮN/i.test(rest)) {
+      scoringRule = 'short_answer';
+      defaultQuestionType = 'short_answer';
+      pointsPerQuestion = 0.5;
+    } else if (/TỰ\s*LUẬN/i.test(rest)) {
+      scoringRule = 'essay';
+      defaultQuestionType = 'essay';
+      pointsPerQuestion = 1.0;
+    }
+
+    // Parse total points & per-question points if stated in header: "(3,0 điểm – Mỗi câu đúng 0,25 điểm)"
+    let totalPoints = 0;
+    const totalMatch = rest.match(/\(\s*(\d+(?:[.,]\d+)?)\s*điểm/i);
+    if (totalMatch) {
+      totalPoints = Number(totalMatch[1].replace(',', '.'));
+    }
+    const perMatch = rest.match(/mỗi\s*câu(?:\s*đúng)?\s*(\d+(?:[.,]\d+)?)\s*điểm/i);
+    if (perMatch) {
+      pointsPerQuestion = Number(perMatch[1].replace(',', '.'));
+    }
+
+    const cleanTitle = rest.replace(/\s*\([^)]*điểm[^)]*\)\s*$/i, '').trim();
+
+    return {
+      tempId: `sec_${sections.length + 1}`,
+      partLabel: rawPart.startsWith('PHẦN') ? rawPart : `PHẦN ${rawPart}`,
+      title: cleanTitle || rest,
+      instructions: '',
+      sharedStemBlocks: [],
+      scoringRule,
+      defaultQuestionType,
+      pointsPerQuestion,
+      totalPoints,
+      orderIndex: sections.length,
+    };
+  };
+
+  const parseAnswerTable = (tbl: ParsedTable, sec: ExtractedSection | null) => {
+    const pRows = tbl.plainRows;
+    if (pRows.length === 0) return;
+
+    const secId = sec?.tempId || 'global';
+
+    // Format B: True/False grid where Row 0 has "Câu 1 | Câu 2..." and Rows 1..4 have "a) Đ | a) Đ..."
+    if (
+      pRows.length >= 2 &&
+      pRows[0].some((c) => /^Câu\s*\d+/i.test(c)) &&
+      pRows.slice(1).some((r) => r.some((c) => /^[a-d]\s*[).:\-]?\s*[ĐDSđds]/i.test(c)))
+    ) {
+      const tfMap = tfTableAnswers.get(secId) || new Map();
+      const colToQNum = new Map<number, number>();
+      pRows[0].forEach((cell, cIdx) => {
+        const qm = cell.match(/(\d+)/);
+        if (qm) colToQNum.set(cIdx, Number(qm[1]));
+      });
+      for (let rIdx = 1; rIdx < pRows.length; rIdx++) {
+        pRows[rIdx].forEach((cell, cIdx) => {
+          const qNum = colToQNum.get(cIdx);
+          if (!qNum) return;
+          const sm = cell.match(/^([a-d])\s*[).:\-]?\s*(Đúng|Sai|Đ|S|D|T|F)(?=$|\s|[.,;:)])/i);
+          if (sm) {
+            const key = sm[1].toLowerCase() as 'a' | 'b' | 'c' | 'd';
+            const valStr = sm[2].toUpperCase();
+            const isTrue = valStr.startsWith('Đ') || valStr === 'D' || valStr === 'T';
+            const existing = tfMap.get(qNum) || ({} as Record<'a' | 'b' | 'c' | 'd', boolean>);
+            existing[key] = isTrue;
+            tfMap.set(qNum, existing);
+          }
+        });
+      }
+      tfTableAnswers.set(secId, tfMap);
+      return;
+    }
+
+    // Format C: Short Answer 2-row table: Row 0 = "Câu | 1 | 2 | 3...", Row 1 = "Đáp số | 9 | 72 | -63..."
+    if (
+      pRows.length === 2 &&
+      /^Câu\b/i.test(pRows[0][0] || '') &&
+      /^(?:Đáp\s*(?:số|án)|Kết\s*quả)/i.test(pRows[1][0] || '')
+    ) {
+      const saMap = saTableAnswers.get(secId) || new Map<number, string[]>();
+      for (let cIdx = 1; cIdx < pRows[0].length; cIdx++) {
+        const qNum = Number((pRows[0][cIdx] || '').replace(/\D+/g, ''));
+        const ansRaw = (pRows[1][cIdx] || '').trim();
+        if (qNum > 0 && ansRaw) {
+          saMap.set(qNum, [ansRaw]);
+        }
+      }
+      saTableAnswers.set(secId, saMap);
+      return;
+    }
+
+    // Format A1: Single or multi-row MCQ cells like "1.B | 2.A | 3.A..."
+    let matchedPairs = 0;
+    const mcqMap = mcqTableAnswers.get(secId) || new Map<number, 'A' | 'B' | 'C' | 'D'>();
+    for (const r of pRows) {
+      for (const cell of r) {
+        const re = /(\d+)\s*[.:\-–\s]\s*([A-D])\b/gi;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(cell)) !== null) {
+          const qn = Number(m[1]);
+          const ch = m[2].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+          mcqMap.set(qn, ch);
+          globalMcqAnswers.set(qn, ch);
+          matchedPairs++;
+        }
+      }
+    }
+    if (matchedPairs > 0) {
+      mcqTableAnswers.set(secId, mcqMap);
+      return;
+    }
+
+    // Format A2: 2-row MCQ table: Row 0 = "Câu | 1 | 2..." or "1 | 2 | 3...", Row 1 = "Đáp án | A | B..."
+    if (pRows.length >= 2) {
+      for (let r = 0; r + 1 < pRows.length; r += 2) {
+        const top = pRows[r];
+        const bot = pRows[r + 1];
+        for (let c = 0; c < Math.min(top.length, bot.length); c++) {
+          const qm = top[c].match(/^(?:Câu\s*)?(\d+)$/i);
+          const am = bot[c].match(/^([A-D])$/i);
+          if (qm && am) {
+            const qn = Number(qm[1]);
+            const ch = am[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+            mcqMap.set(qn, ch);
+            globalMcqAnswers.set(qn, ch);
+          }
+        }
+      }
+      if (mcqMap.size > 0) {
+        mcqTableAnswers.set(secId, mcqMap);
+      }
+    }
+  };
+
+  /**
+   * Splits a paragraph's blocks into MCQ choices if it starts with or contains A. / B. / C. / D.
+   */
+  const tryExtractChoicesFromParagraph = (
+    p: ParsedParagraph
+  ): { choices: ChoiceItem[]; inlineStyledCorrect?: 'A' | 'B' | 'C' | 'D' } | null => {
+    // Must start with "A." or "C." (when A/B on line 1 and C/D on line 2) or "B." / "D."
+    if (!/^[A-D]\s*\./.test(p.plainText)) return null;
+
+    // Flatten tokens so text blocks containing "\tB. " or "   B. " split cleanly at option markers
+    interface Seg {
+      label: 'A' | 'B' | 'C' | 'D';
+      blocks: ContentBlock[];
+      labelHasUnderlineOrRed: boolean;
+    }
+
+    const segments: Seg[] = [];
+    let currentSeg: Seg | null = null;
+
+    for (const tok of p.tokens) {
+      const blk = tok.block;
+      if (blk.type === 'text') {
+        const markerRe = /(?:^|\t|\s{2,})([A-D])\s*\.\s*/g;
+        let lastIdx = 0;
+        let m: RegExpExecArray | null;
+        let matchedAny = false;
+        while ((m = markerRe.exec(blk.text)) !== null) {
+          // Ensure we only match A, B, C, D in ascending order or starting at index 0
+          const letter = m[1] as 'A' | 'B' | 'C' | 'D';
+          if (m.index > lastIdx && currentSeg) {
+            currentSeg.blocks.push({
+              ...blk,
+              text: blk.text.slice(lastIdx, m.index),
+            });
+          }
+          const isSpecialHighlight =
+            Boolean(blk.underline) ||
+            Boolean(tok.highlight) ||
+            (Boolean(tok.color) && /^(FF0000|C00000|E53935|D32F2F)$/i.test(tok.color || ''));
+          currentSeg = {
+            label: letter,
+            blocks: [],
+            labelHasUnderlineOrRed: isSpecialHighlight,
+          };
+          segments.push(currentSeg);
+          lastIdx = m.index + m[0].length;
+          matchedAny = true;
+        }
+        if (!matchedAny) {
+          if (currentSeg) currentSeg.blocks.push(blk);
+        } else if (lastIdx < blk.text.length && currentSeg) {
+          currentSeg.blocks.push({
+            ...blk,
+            text: blk.text.slice(lastIdx),
+          });
+        }
+      } else if (currentSeg) {
+        currentSeg.blocks.push(blk);
+      }
+    }
+
+    if (segments.length === 0) return null;
+
+    const highlighted = segments.filter((s) => s.labelHasUnderlineOrRed);
+    const inlineStyledCorrect =
+      highlighted.length === 1 ? highlighted[0].label : undefined;
+
+    return {
+      choices: segments.map((s) => ({
+        label: s.label,
+        blocks: trimBlocksWhitespace(s.blocks),
+      })),
+      inlineStyledCorrect,
+    };
+  };
+
+  /**
+   * Splits a paragraph's blocks into sub-statements a), b), c), d) if it starts with `[a-d])`
+   * (also handles mid-paragraph `b)` right after a formula like in Phần IV Câu 1!).
+   */
+  const tryExtractSubStatementsFromParagraph = (
+    blocks: ContentBlock[],
+    plainText: string
+  ): SubStatementItem[] | null => {
+    if (!/^[a-d]\s*[).]/i.test(plainText)) return null;
+
+    const items: SubStatementItem[] = [];
+    let current: SubStatementItem | null = null;
+
+    for (const blk of blocks) {
+      if (blk.type === 'text') {
+        const re = /(?:^|\t|\n|\s{2,}|(?<=^))([a-d])\s*[).]\s*/gi;
+        // Also detect `b)` immediately at start of a text run that follows a formula block!
+        let lastIdx = 0;
+        let m: RegExpExecArray | null;
+        let matched = false;
+        while ((m = re.exec(blk.text)) !== null) {
+          const letter = m[1].toLowerCase();
+          if (m.index > lastIdx && current) {
+            current.blocks.push({ ...blk, text: blk.text.slice(lastIdx, m.index) });
+          }
+          current = { label: letter, blocks: [] };
+          items.push(current);
+          lastIdx = m.index + m[0].length;
+          matched = true;
+        }
+        if (!matched) {
+          if (current) current.blocks.push(blk);
+        } else if (lastIdx < blk.text.length && current) {
+          current.blocks.push({ ...blk, text: blk.text.slice(lastIdx) });
+        }
+      } else if (current) {
+        current.blocks.push(blk);
+      }
+    }
+
+    if (items.length === 0) return null;
+    return items.map((it) => ({
+      label: it.label,
+      blocks: trimBlocksWhitespace(it.blocks),
+    }));
+  };
+
+  // Pending images encountered outside any question (either shared group image or orphan image)
+  const pendingImages: string[] = [];
+
+  for (let idx = startIndex; idx < bodyItems.length; idx++) {
+    const item = bodyItems[idx];
+
+    if (item.kind === 'tbl') {
+      if (inAnswerTableZone || inEndOfDocAnswerZone) {
+        parseAnswerTable(item, inEndOfDocAnswerZone ? null : currentSection);
+        inAnswerTableZone = false;
+        continue;
+      }
+
+      // Check if table itself looks like an answer key table
+      const flatTbl = item.plainRows.map((r) => r.join(' ')).join(' ');
+      if (
+        /^\s*(?:Câu\s*1\b|1\s*[.:\-]\s*[A-D]\b)/i.test(flatTbl) &&
+        (/^[1-9]\d*\s*[.:\-]\s*[A-D]\b/.test(item.plainRows[0]?.[0] || '') ||
+          /^Đáp\s*(?:số|án)/i.test(item.plainRows[1]?.[0] || ''))
+      ) {
+        parseAnswerTable(item, currentSection);
+        continue;
+      }
+
+      // Check if table inside an MCQ question is a borderless layout table for options A, B, C, D
+      if (currentQuestion && !inSolution && currentQuestion.questionType === 'multiple_choice') {
+        const allCells = item.rows.flat();
+        const optionMatches = allCells
+          .map((c) => {
+            const txt = blocksToPlainText(c.blocks).trim();
+            const m = txt.match(/^([A-D])\s*\.\s*/);
+            return m ? { label: m[1], cell: c } : null;
+          })
+          .filter(Boolean) as Array<{ label: string; cell: TableCellData }>;
+
+        if (optionMatches.length >= 2) {
+          for (const om of optionMatches) {
+            const stripped = trimBlocksWhitespace(om.cell.blocks);
+            if (stripped.length > 0 && stripped[0].type === 'text') {
+              stripped[0] = {
+                ...stripped[0],
+                text: stripped[0].text.replace(/^[A-D]\s*\.\s*/, ''),
+              };
+            }
+            currentQuestion.choices.push({
+              label: om.label,
+              blocks: trimBlocksWhitespace(stripped),
+            });
+          }
+          continue;
+        }
+      }
+
+      // Otherwise attach table as a structured ContentBlock to current question / rubric / group
+      const tableBlock: ContentBlock = { type: 'table', rows: item.rows };
+      if (currentQuestion) {
+        if (inSolution) {
+          currentQuestion.answerKey.rubricBlocks.push(tableBlock);
+        } else {
+          currentQuestion.stemBlocks.push(tableBlock);
+        }
+      } else if (currentGroup) {
+        currentGroup.promptBlocks.push(tableBlock);
+      } else if (currentSection) {
+        currentSection.sharedStemBlocks.push(tableBlock);
+      }
+      continue;
+    }
+
+    // Paragraph item
+    const p = item;
+    const plain = p.plainText;
+    const hasImages = p.blocks.some((b) => b.type === 'image');
+
+    if (!plain && !hasImages) continue;
+
+    // End of exam marker or teacher note at bottom
+    if (/^-{3,}\s*HẾT\s*-{3,}$|^HẾT\.?$/i.test(plain)) {
+      currentQuestion = null;
+      inSolution = false;
+      continue;
+    }
+    if (/^Ghi\s*chú\s*dành\s*cho\s*giáo\s*viên/i.test(plain)) {
+      teacherNote = (teacherNote ? `${teacherNote}\n` : '') + plain;
+      currentQuestion = null;
+      inSolution = false;
+      continue;
+    }
+
+    // End-of-document answer key heading
+    if (/^(?:ĐÁP\s*ÁN\s*VÀ\s*HƯỚNG\s*DẪN\s*CHẤM|HƯỚNG\s*DẪN\s*CHẤM(?:\s*VÀ\s*BIỂU\s*ĐIỂM)?)$/i.test(plain)) {
+      inEndOfDocAnswerZone = true;
+      currentQuestion = null;
+      inSolution = false;
+      continue;
+    }
+
+    // Pre-section metadata paragraphs
+    if (sections.length === 0 && questions.length === 0) {
+      applyMetadataHeuristics(plain);
+      if (
+        !title &&
+        /ĐỀ\s*(?:ÔN\s*TẬP|KIỂM\s*TRA|THI|KHẢO\s*SÁT|MINH\s*HỌA|PHÁT\s*TRIỂN)/i.test(plain) &&
+        !/^PHẦN\s/i.test(plain)
+      ) {
+        title = plain.replace(/^\s*ĐÁP\s*ÁN\s+/i, '').trim();
+        continue;
+      }
+    }
+
+    // Section Header Check
+    const newSec = detectSectionHeader(plain);
+    if (newSec) {
+      sections.push(newSec);
+      currentSection = newSec;
+      currentGroup = null;
+      groupRemainingCount = 0;
+      currentQuestion = null;
+      inSolution = false;
+      inAnswerTableZone = false;
+      continue;
+    }
+
+    // Section-level BẢNG ĐÁP ÁN / LỜI GIẢI CHI TIẾT markers
+    if (/^BẢNG\s*ĐÁP\s*ÁN$/i.test(plain)) {
+      inAnswerTableZone = true;
+      currentQuestion = null;
+      inSolution = false;
+      continue;
+    }
+    if (/^LỜI\s*GIẢI\s*CHI\s*TIẾT$/i.test(plain)) {
+      inAnswerTableZone = false;
+      inSolution = false;
+      continue;
+    }
+
+    // Scoring instruction line right under section header (e.g. "Điểm mỗi câu: đúng 1 ý đạt 0,1 điểm...")
+    if (
+      currentSection &&
+      !currentQuestion &&
+      /^Điểm\s*mỗi\s*câu|^Học\s*sinh\s*trả\s*lời\s*từ\s*câu/i.test(plain)
+    ) {
+      currentSection.instructions =
+        (currentSection.instructions ? `${currentSection.instructions}\n` : '') + plain;
+      continue;
+    }
+
+    // Shared Question Group / Shared Figure Stem Detection (Section 5.2)
+    // E.g. "Dựa vào hình vẽ sau để trả lời các câu 5 và 6:" or "[NHÓM CÂU 5-6]"
+    const groupMatch =
+      plain.match(/^\[\s*NHÓM\s*CÂU\s*(\d+)\s*[-–,]\s*(\d+)\s*\]\s*(.*)$/i) ||
+      plain.match(
+        /^(?:Dựa\s*vào|Cho\s*(?:hình\s*vẽ|biểu\s*đồ|bảng\s*số\s*liệu|thông\s*tin))[\s\S]*?(?:trả\s*lời|dùng\s*cho)\s*(?:các\s*)?câu\s*(\d+)\s*(?:và|đến|[-–,])\s*(?:câu\s*)?(\d+)/i
+      );
+    if (groupMatch && !inSolution) {
+      const sec = ensureSection();
+      const startQ = Number(groupMatch[1]);
+      const endQ = Number(groupMatch[2]);
+      const count = Math.max(2, endQ - startQ + 1);
+      const grpBlocks: ContentBlock[] = [];
+      while (pendingImages.length > 0) {
+        const aid = pendingImages.shift()!;
+        grpBlocks.push({ type: 'image', assetId: aid, alt: 'Hình dùng chung cho nhóm câu' });
+      }
+      grpBlocks.push(...p.blocks);
+      const grp: ExtractedQuestionGroup = {
+        tempId: `grp_${groups.length + 1}`,
+        sectionTempId: sec.tempId,
+        title: `Thông tin / Hình dùng chung (Câu ${startQ} – Câu ${endQ})`,
+        promptBlocks: trimBlocksWhitespace(grpBlocks),
+        orderIndex: groups.length,
+      };
+      groups.push(grp);
+      currentGroup = grp;
+      groupRemainingCount = count;
+      currentQuestion = null;
+      for (const b of grp.promptBlocks) {
+        if (b.type === 'image') {
+          const a = assets.find((x) => x.tempId === b.assetId);
+          if (a) a.linkedGroupTempId = grp.tempId;
+        }
+      }
+      continue;
+    }
+
+    // Detect Question Start:
+    // Case 1: Word numbering list (`numId` in `numberingInfo.questionNumIds` and `ilvl === '0'`, or `pStyle === 'ListParagraph'` with `ilvl === '0'` when not inside solution)
+    const isNumberedQuestion =
+      Boolean(p.numId) &&
+      (p.ilvl === '0' || !p.ilvl) &&
+      (numberingInfo.questionNumIds.has(p.numId!) ||
+        (p.pStyle === 'ListParagraph' && !/^[a-d]\s*[).]/i.test(plain)));
+
+    // Case 2: Explicit text prefix "Câu 1." / "Câu 1:" / "Bài 1."
+    const explicitQMatch = plain.match(/^(?:Câu|Bài)\s*(\d+)\s*[.:]\s*([\s\S]*)$/i);
+
+    if (isNumberedQuestion || explicitQMatch) {
+      const sec = ensureSection();
+      globalQCounter++;
+      const prevSecCount = sectionQCounters.get(sec.tempId) || 0;
+      const secQNum = prevSecCount + 1;
+      sectionQCounters.set(sec.tempId, secQNum);
+
+      let stemBlocks = [...p.blocks];
+      // Strip explicit "Câu X." prefix from stemBlocks so we render clean consistent badges
+      if (explicitQMatch && stemBlocks.length > 0 && stemBlocks[0].type === 'text') {
+        stemBlocks[0] = {
+          ...stemBlocks[0],
+          text: stemBlocks[0].text.replace(/^(?:Câu|Bài)\s*\d+\s*[.:]\s*/i, ''),
+        };
+      }
+
+      // Check if stem starts with explicit points like "(1,0 điểm) Thực hiện..."
+      let qPoints = sec.pointsPerQuestion;
+      const stemPlain = blocksToPlainText(stemBlocks).trim();
+      const ptPrefixMatch = stemPlain.match(/^\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)\s*/i);
+      if (ptPrefixMatch) {
+        qPoints = Number(ptPrefixMatch[1].replace(',', '.'));
+      }
+
+      let attachedGroupId: string | null = null;
+      if (currentGroup && groupRemainingCount > 0) {
+        attachedGroupId = currentGroup.tempId;
+        groupRemainingCount--;
+        if (groupRemainingCount <= 0) {
+          currentGroup = null;
+        }
+      }
+
+      const qTempId = `q_${globalQCounter}`;
+      for (const b of stemBlocks) {
+        if (b.type === 'image') {
+          const a = assets.find((x) => x.tempId === b.assetId);
+          if (a) a.linkedQuestionTempId = qTempId;
+        }
+      }
+
+      currentQuestion = {
+        tempId: qTempId,
+        sectionTempId: sec.tempId,
+        groupTempId: attachedGroupId,
+        questionNumber: globalQCounter,
+        sectionQuestionNumber: secQNum,
+        questionLabel: `Câu ${secQNum}`,
+        questionType: sec.defaultQuestionType,
+        points: qPoints,
+        orderIndex: questions.length,
+        isRequired: sec.defaultQuestionType !== 'essay',
+        stemBlocks: trimBlocksWhitespace(stemBlocks),
+        choices: [],
+        statements: [],
+        answerHint:
+          sec.defaultQuestionType === 'short_answer'
+            ? 'Chỉ điền số kết quả (chấp nhận cả dấu phẩy "," hoặc dấu chấm "." thập phân).'
+            : null,
+        needsReview: false,
+        reviewNote: null,
+        answerKey: {
+          rubricBlocks: [],
+        },
+      };
+      questions.push(currentQuestion);
+      inSolution = false;
+      inAnswerTableZone = false;
+      continue;
+    }
+
+    // Inside a Question: check if entering `Lời giải` / `Hướng dẫn giải`
+    if (
+      currentQuestion &&
+      /^(?:Lời\s*giải|Hướng\s*dẫn\s*(?:giải|chấm))(?:\s*[:.])?$/i.test(plain)
+    ) {
+      inSolution = true;
+      continue;
+    }
+
+    // Also handle inline `Đáp án: A` or `Đáp số: 9` lines
+    if (currentQuestion && inSolution) {
+      // Mark any images in solution as rubric_image so they don't show as unassigned
+      for (const b of p.blocks) {
+        if (b.type === 'image') {
+          const a = assets.find((x) => x.tempId === b.assetId);
+          if (a) {
+            a.assetType = 'rubric_image';
+            a.linkedQuestionTempId = currentQuestion.tempId;
+          }
+        }
+      }
+
+      if (currentQuestion.answerKey.rubricBlocks.length > 0) {
+        currentQuestion.answerKey.rubricBlocks.push({ type: 'line_break' });
+      }
+      currentQuestion.answerKey.rubricBlocks.push(...p.blocks);
+
+      // Extract solution verification clues:
+      // 1. MCQ: "Chọn B" / "Đáp án: B"
+      if (currentQuestion.questionType === 'multiple_choice') {
+        const cm = plain.match(/^(?:Chọn|Đáp\s*án(?:\s*đúng)?(?:\s*là)?)\s*[:\-]?\s*([A-D])\b/i);
+        if (cm) {
+          const letter = cm[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+          if (!currentQuestion.answerKey.correctChoice) {
+            currentQuestion.answerKey.correctChoice = letter;
+          } else if (currentQuestion.answerKey.correctChoice !== letter) {
+            currentQuestion.needsReview = true;
+            currentQuestion.reviewNote = `Bảng đáp án (${currentQuestion.answerKey.correctChoice}) và Lời giải (Chọn ${letter}) không khớp nhau.`;
+          }
+        }
+      }
+
+      // 2. True/False: "a) Đúng." / "b) Sai."
+      if (currentQuestion.questionType === 'true_false') {
+        const tfm = plain.match(/^([a-d])\s*[).]\s*(Đúng|Sai)(?=$|\s|[.,;:)])/i);
+        if (tfm) {
+          const key = tfm[1].toLowerCase() as 'a' | 'b' | 'c' | 'd';
+          const isTrue = /^Đúng$/i.test(tfm[2]);
+          const map = currentQuestion.answerKey.trueFalseKeys || ({} as Record<'a' | 'b' | 'c' | 'd', boolean>);
+          map[key] = isTrue;
+          currentQuestion.answerKey.trueFalseKeys = map;
+        }
+      }
+
+      // 3. Short Answer: "Đáp số: 9" / "Đáp án: -63"
+      if (currentQuestion.questionType === 'short_answer') {
+        const sam = plain.match(/^(?:Đáp\s*(?:số|án)|Kết\s*quả)\s*[:\-]\s*(.+)$/i);
+        if (sam) {
+          const val = sam[1].replace(/\.$/, '').trim();
+          if (val) {
+            const existing = currentQuestion.answerKey.acceptedShortAnswers || [];
+            if (!existing.includes(val)) existing.push(val);
+            currentQuestion.answerKey.acceptedShortAnswers = existing;
+          }
+        }
+      }
+      continue;
+    }
+
+    // Active Question body (not in solution!)
+    if (currentQuestion && !inSolution) {
+      // Link any images inside this paragraph to currentQuestion
+      for (const b of p.blocks) {
+        if (b.type === 'image') {
+          const a = assets.find((x) => x.tempId === b.assetId);
+          if (a) a.linkedQuestionTempId = currentQuestion.tempId;
+        }
+      }
+
+      // Check inline `[ĐÁP ÁN: ...]` in question-only templates
+      const inlineAnsMatch = plain.match(/^\[\s*ĐÁP\s*(?:ÁN|SỐ)\s*:\s*([^\]]+)\]\s*$/i);
+      if (inlineAnsMatch) {
+        const rawAns = inlineAnsMatch[1].trim();
+        if (currentQuestion.questionType === 'multiple_choice' && /^[A-D]$/i.test(rawAns)) {
+          currentQuestion.answerKey.correctChoice = rawAns.toUpperCase() as 'A' | 'B' | 'C' | 'D';
+        } else if (currentQuestion.questionType === 'short_answer') {
+          currentQuestion.answerKey.acceptedShortAnswers = rawAns
+            .split(/[;|]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        }
+        continue;
+      }
+
+      if (currentQuestion.questionType === 'multiple_choice') {
+        const extractedChoices = tryExtractChoicesFromParagraph(p);
+        if (extractedChoices) {
+          currentQuestion.choices.push(...extractedChoices.choices);
+          if (
+            extractedChoices.inlineStyledCorrect &&
+            !currentQuestion.answerKey.correctChoice
+          ) {
+            currentQuestion.answerKey.correctChoice = extractedChoices.inlineStyledCorrect;
+          }
+          continue;
+        }
+      }
+
+      if (currentQuestion.questionType === 'true_false') {
+        const subItems = tryExtractSubStatementsFromParagraph(p.blocks, plain);
+        if (subItems) {
+          currentQuestion.statements.push(...subItems);
+          continue;
+        }
+      }
+
+      if (currentQuestion.questionType === 'essay') {
+        const subItems = tryExtractSubStatementsFromParagraph(p.blocks, plain);
+        if (subItems && subItems.length >= 2) {
+          // Split multi-part inline `a) ... b) ...` onto clean lines while keeping exact order in stemBlocks!
+          for (let sIdx = 0; sIdx < subItems.length; sIdx++) {
+            currentQuestion.stemBlocks.push({ type: 'line_break' });
+            currentQuestion.stemBlocks.push({
+              type: 'text',
+              text: `${subItems[sIdx].label}) `,
+              bold: true,
+            });
+            currentQuestion.stemBlocks.push(...subItems[sIdx].blocks);
+          }
+          continue;
+        }
+      }
+
+      // Otherwise append to question stemBlocks (continuation paragraph or figure paragraph!)
+      if (currentQuestion.stemBlocks.length > 0) {
+        currentQuestion.stemBlocks.push({ type: 'line_break' });
+      }
+      currentQuestion.stemBlocks.push(...p.blocks);
+      continue;
+    }
+
+    // Outside any question: check if paragraph has unassigned images
+    if (hasImages) {
+      for (const b of p.blocks) {
+        if (b.type === 'image') {
+          pendingImages.push(b.assetId);
+        }
+      }
+    }
+  }
+
+  // Any remaining pendingImages that were never consumed by a group or question -> mark unassigned_image!
+  for (const orphanAssetId of pendingImages) {
+    const asset = assets.find((a) => a.tempId === orphanAssetId);
+    if (asset && !asset.linkedQuestionTempId && !asset.linkedGroupTempId) {
+      asset.assetType = 'unassigned_image';
+      warnings.push({
+        code: 'UNASSIGNED_IMAGE',
+        severity: 'warning',
+        message: `Hình ảnh "${asset.originalName}" chưa xác định được thuộc câu hỏi nào. Giáo viên vui lòng chọn câu liên kết trong màn hình Xem trước.`,
+        assetId: asset.tempId,
+      });
+    }
+  }
+
+  // =========================================================================
+  // MERGE ANSWER TABLES WITH QUESTIONS & RUN STRICT QUALITY CHECKS
+  // =========================================================================
+  for (const q of questions) {
+    const secMcq = mcqTableAnswers.get(q.sectionTempId);
+    const secTf = tfTableAnswers.get(q.sectionTempId);
+    const secSa = saTableAnswers.get(q.sectionTempId);
+
+    if (q.questionType === 'multiple_choice') {
+      const tblAns =
+        secMcq?.get(q.sectionQuestionNumber) ??
+        secMcq?.get(q.questionNumber) ??
+        globalMcqAnswers.get(q.questionNumber) ??
+        globalMcqAnswers.get(q.sectionQuestionNumber);
+
+      if (tblAns) {
+        if (q.answerKey.correctChoice && q.answerKey.correctChoice !== tblAns) {
+          q.needsReview = true;
+          q.reviewNote = `Đáp án trong Bảng đáp án (${tblAns}) khác với Lời giải (${q.answerKey.correctChoice}).`;
+          warnings.push({
+            code: 'ANSWER_KEY_MISMATCH',
+            severity: 'warning',
+            questionLabel: `${q.questionLabel} (${sections.find((s) => s.tempId === q.sectionTempId)?.partLabel || ''})`,
+            message: `${q.questionLabel}: Đáp án giữa Bảng đáp án (${tblAns}) và Lời giải (${q.answerKey.correctChoice}) không khớp.`,
+          });
+        }
+        q.answerKey.correctChoice = tblAns;
+      }
+
+      if (q.choices.length < 4) {
+        q.needsReview = true;
+        q.reviewNote = `Câu trắc nghiệm chỉ đọc được ${q.choices.length}/4 phương án lựa chọn.`;
+        warnings.push({
+          code: 'INCOMPLETE_CHOICES',
+          severity: 'warning',
+          questionLabel: q.questionLabel,
+          message: `${q.questionLabel}: Chỉ tách được ${q.choices.length}/4 phương án A, B, C, D.`,
+        });
+      }
+
+      if (!q.answerKey.correctChoice) {
+        q.needsReview = true;
+        q.reviewNote =
+          (q.reviewNote ? `${q.reviewNote} ` : '') + 'Chưa có đáp án đúng (A/B/C/D).';
+        warnings.push({
+          code: 'MISSING_ANSWER_KEY',
+          severity: 'warning',
+          questionLabel: q.questionLabel,
+          message: `${q.questionLabel}: Chưa tìm thấy đáp án đúng (A/B/C/D).`,
+        });
+      }
+    } else if (q.questionType === 'true_false') {
+      const tblTf =
+        secTf?.get(q.sectionQuestionNumber) ??
+        secTf?.get(q.questionNumber) ??
+        tfTableAnswers.get('global')?.get(q.questionNumber);
+
+      if (tblTf) {
+        if (q.answerKey.trueFalseKeys) {
+          for (const k of ['a', 'b', 'c', 'd'] as const) {
+            if (
+              tblTf[k] !== undefined &&
+              q.answerKey.trueFalseKeys[k] !== undefined &&
+              tblTf[k] !== q.answerKey.trueFalseKeys[k]
+            ) {
+              q.needsReview = true;
+              q.reviewNote = `Mệnh đề ${k}) có đáp án không khớp giữa Bảng đáp án và Lời giải.`;
+              warnings.push({
+                code: 'TF_ANSWER_MISMATCH',
+                severity: 'warning',
+                questionLabel: q.questionLabel,
+                message: `${q.questionLabel} ý ${k}): Bảng đáp án và Lời giải không khớp.`,
+              });
+            }
+          }
+        }
+        q.answerKey.trueFalseKeys = {
+          ...(q.answerKey.trueFalseKeys || {}),
+          ...tblTf,
+        } as Record<'a' | 'b' | 'c' | 'd', boolean>;
+      }
+
+      if (q.statements.length < 4) {
+        q.needsReview = true;
+        q.reviewNote = `Câu Đúng/Sai chỉ đọc được ${q.statements.length}/4 mệnh đề a, b, c, d.`;
+        warnings.push({
+          code: 'INCOMPLETE_STATEMENTS',
+          severity: 'warning',
+          questionLabel: q.questionLabel,
+          message: `${q.questionLabel} (Đúng/Sai): Chỉ tách được ${q.statements.length}/4 mệnh đề a, b, c, d.`,
+        });
+      }
+
+      const tfKeys = q.answerKey.trueFalseKeys;
+      if (
+        !tfKeys ||
+        (['a', 'b', 'c', 'd'] as const).some((k) => typeof tfKeys[k] !== 'boolean')
+      ) {
+        q.needsReview = true;
+        q.reviewNote =
+          (q.reviewNote ? `${q.reviewNote} ` : '') + 'Thiếu đáp án Đúng/Sai cho đủ 4 ý a, b, c, d.';
+        warnings.push({
+          code: 'MISSING_TF_KEY',
+          severity: 'warning',
+          questionLabel: q.questionLabel,
+          message: `${q.questionLabel} (Đúng/Sai): Thiếu đáp án Đúng/Sai cho một hoặc nhiều ý.`,
+        });
+      }
+    } else if (q.questionType === 'short_answer') {
+      const tblSa =
+        secSa?.get(q.sectionQuestionNumber) ??
+        secSa?.get(q.questionNumber) ??
+        saTableAnswers.get('global')?.get(q.questionNumber);
+
+      if (tblSa && tblSa.length > 0) {
+        const merged = new Set<string>([
+          ...tblSa,
+          ...(q.answerKey.acceptedShortAnswers || []),
+        ]);
+        q.answerKey.acceptedShortAnswers = Array.from(merged);
+      }
+
+      if (!q.answerKey.acceptedShortAnswers || q.answerKey.acceptedShortAnswers.length === 0) {
+        q.needsReview = true;
+        q.reviewNote = 'Chưa có đáp số chuẩn cho câu Trả lời ngắn.';
+        warnings.push({
+          code: 'MISSING_SHORT_ANSWER_KEY',
+          severity: 'warning',
+          questionLabel: q.questionLabel,
+          message: `${q.questionLabel} (Trả lời ngắn): Chưa tìm thấy đáp số chuẩn.`,
+        });
+      }
+    }
+
+    // Check formula review flags inside question blocks
+    const allQBlocks: ContentBlock[] = [
+      ...q.stemBlocks,
+      ...q.choices.flatMap((c) => c.blocks),
+      ...q.statements.flatMap((s) => s.blocks),
+    ];
+    if (allQBlocks.some((b) => b.type === 'formula' && b.needsReview)) {
+      q.needsReview = true;
+      q.reviewNote =
+        (q.reviewNote ? `${q.reviewNote} ` : '') +
+        'Có công thức Toán đặc biệt cần giáo viên kiểm tra hiển thị.';
+      warnings.push({
+        code: 'FORMULA_NEEDS_REVIEW',
+        severity: 'warning',
+        questionLabel: q.questionLabel,
+        message: `${q.questionLabel}: Có công thức được trích xuất dạng ảnh dự phòng, cần giáo viên đối chiếu.`,
+      });
+    }
+
+    // Check missing referenced figure ("như hình vẽ", "ở hình bên", "hình vẽ bên")
+    const combinedText = blocksToPlainText(allQBlocks);
+    const hasOwnImage = allQBlocks.some((b) => b.type === 'image');
+    const grp = q.groupTempId ? groups.find((g) => g.tempId === q.groupTempId) : null;
+    const hasGroupImage = grp ? grp.promptBlocks.some((b) => b.type === 'image') : false;
+
+    if (
+      /như\s*hình\s*vẽ|ở\s*hình\s*bên|hình\s*vẽ\s*(?:bên|sau|dưới)|hình\s*minh\s*họa\s*bên/i.test(
+        combinedText
+      ) &&
+      !hasOwnImage &&
+      !hasGroupImage
+    ) {
+      const secPart = sections.find((s) => s.tempId === q.sectionTempId)?.partLabel || '';
+      q.needsReview = true;
+      q.reviewNote =
+        (q.reviewNote ? `${q.reviewNote} ` : '') +
+        'Nội dung câu hỏi nhắc tới "hình vẽ" nhưng không tìm thấy ảnh nhúng trong câu này.';
+      warnings.push({
+        code: 'MISSING_REFERENCED_FIGURE',
+        severity: 'warning',
+        questionLabel: `${secPart} - ${q.questionLabel}`,
+        message: `${secPart} - ${q.questionLabel}: Đề bài có cụm từ nhắc tới hình vẽ nhưng file Word chưa nhúng ảnh ở câu này. Giáo viên vui lòng kiểm tra.`,
+      });
+    }
+  }
+
+  if (questions.length === 0) {
+    throw new Error(
+      `Không tách được câu hỏi nào từ tệp "${originalFilename}". Vui lòng kiểm tra tệp có đúng mẫu đề Toán chuẩn hóa (.docx) không.`
+    );
+  }
+
+  if (!examCode) {
+    examCode =
+      baseFilenameCode
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 48) || `DE_TOAN_${Date.now()}`;
+  }
+
+  if (!title) {
+    title = baseFilenameCode.replace(/[_-]+/g, ' ').trim() || `Đề ôn tập Toán Khối ${grade}`;
+  }
+
+  const hasEssay = questions.some((q) => q.questionType === 'essay');
+  const totalPoints = Number(
+    questions.reduce((acc, q) => acc + (Number.isFinite(q.points) ? q.points : 0), 0).toFixed(2)
+  );
+
+  return {
+    examCode,
+    title,
+    subject,
+    grade,
+    semester,
+    topic,
+    durationMinutes,
+    schoolHeader,
+    teacherNote,
+    sections,
+    groups,
+    questions,
+    assets,
+    warnings,
+    hasEssay,
+    totalPoints,
+  };
+}

@@ -1,0 +1,20 @@
+node_modules/
+.next/
+out/
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/storage/
+.env
+.env.local
+.env.*.local
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+tools/.sync_state.json
+tools/sync_config.local.json
+legacy_gform_plugin/
+Mau de/
+NGAN_HANG_DE/CHO_NHAP/*
+NGAN_HANG_DE/DA_NHAP/*
+NGAN_HANG_DE/LOI_CAN_XU_LY/*

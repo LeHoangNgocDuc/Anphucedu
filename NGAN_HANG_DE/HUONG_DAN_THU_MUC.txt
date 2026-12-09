@@ -1,0 +1,15 @@
+QUY ƯỚC THƯ MỤC NẠP ĐỀ TỰ ĐỘNG — HỆ THỐNG NGÂN HÀNG ĐỀ TOÁN
+============================================================
+
+1. NGAN_HANG_DE/CHO_NHAP
+   - Thầy/cô thả các file đề Word (.docx) chuẩn hóa vào thư mục này.
+   - Hệ thống chỉ đọc bản sao, tuyệt đối KHÔNG xóa hoặc di chuyển file gốc của thầy/cô.
+
+2. NGAN_HANG_DE/DA_NHAP
+   - Lưu bản sao an toàn và tệp báo cáo (.report.json) của các đề đã nạp thành công.
+
+3. NGAN_HANG_DE/LOI_CAN_XU_LY
+   - Lưu thông tin chi tiết nguyên nhân lỗi (.loi.json) hoặc các điểm cần giáo viên kiểm tra (.can_kiem_tra.json).
+
+Cách chạy tự động theo dõi thư mục trên máy tính giáo viên:
+- Nhấp đúp tệp sync_folder.cmd ở thư mục gốc của dự án.

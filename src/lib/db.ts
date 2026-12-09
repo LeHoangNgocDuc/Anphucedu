@@ -1,0 +1,421 @@
+import { createClient, type Client } from '@libsql/client';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DEFAULT_SHORT_ANSWER_CONFIG, type SystemSettings } from './types';
+
+let _client: Client | null = null;
+let _schemaPromise: Promise<void> | null = null;
+
+function resolveDbUrl(): string {
+  const envUrl =
+    process.env.TURSO_DATABASE_URL?.trim() ||
+    process.env.LIBSQL_URL?.trim() ||
+    '';
+  if (envUrl) {
+    if (envUrl.startsWith('file:')) {
+      const rel = envUrl.slice('file:'.length);
+      const abs = path.isAbsolute(rel) ? rel : path.resolve(process.cwd(), rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      return `file:${abs.replace(/\\/g, '/')}`;
+    }
+    return envUrl;
+  }
+
+  const defaultDir = path.resolve(process.cwd(), 'data');
+  fs.mkdirSync(defaultDir, { recursive: true });
+  const defaultFile = path.join(defaultDir, 'ngan_hang_de.db').replace(/\\/g, '/');
+  return `file:${defaultFile}`;
+}
+
+export function getRawClient(): Client {
+  if (!_client) {
+    const url = resolveDbUrl();
+    const authToken = process.env.TURSO_AUTH_TOKEN?.trim() || undefined;
+    _client = createClient({
+      url,
+      authToken,
+    });
+  }
+  return _client;
+}
+
+const SCHEMA_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS system_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS exams (
+    id TEXT PRIMARY KEY,
+    exam_code TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT 'Toán',
+    grade TEXT NOT NULL DEFAULT '6',
+    semester TEXT NOT NULL DEFAULT 'Học kỳ 1',
+    topic TEXT NOT NULL DEFAULT 'Tổng hợp',
+    duration_minutes INTEGER NOT NULL DEFAULT 60,
+    status TEXT NOT NULL DEFAULT 'draft',
+    current_version_id TEXT,
+    active_version_number INTEGER NOT NULL DEFAULT 1,
+    allow_retake INTEGER NOT NULL DEFAULT 1,
+    enable_essay INTEGER NOT NULL DEFAULT 0,
+    score_release_mode TEXT NOT NULL DEFAULT 'immediate',
+    scores_released INTEGER NOT NULL DEFAULT 1,
+    open_at TEXT,
+    close_at TEXT,
+    short_answer_config_json TEXT NOT NULL,
+    school_header TEXT,
+    teacher_note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS exam_versions (
+    id TEXT PRIMARY KEY,
+    exam_id TEXT NOT NULL,
+    version_number INTEGER NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    source_filename TEXT NOT NULL,
+    source_asset_id TEXT,
+    total_questions INTEGER NOT NULL DEFAULT 0,
+    total_points REAL NOT NULL DEFAULT 10,
+    has_essay INTEGER NOT NULL DEFAULT 0,
+    parse_warnings_json TEXT NOT NULL DEFAULT '[]',
+    is_visible_to_students INTEGER NOT NULL DEFAULT 1,
+    change_note TEXT,
+    created_by TEXT NOT NULL DEFAULT 'giaovien',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (exam_id) REFERENCES exams(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_versions_exam ON exam_versions(exam_id, version_number DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_versions_sha ON exam_versions(content_sha256)`,
+  `CREATE TABLE IF NOT EXISTS exam_assets (
+    id TEXT PRIMARY KEY,
+    exam_version_id TEXT,
+    asset_type TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    storage_provider TEXT NOT NULL,
+    storage_path TEXT NOT NULL,
+    public_url TEXT,
+    access_level TEXT NOT NULL DEFAULT 'public_exam',
+    linked_question_id TEXT,
+    linked_group_id TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_assets_version ON exam_assets(exam_version_id)`,
+  `CREATE TABLE IF NOT EXISTS exam_sections (
+    id TEXT PRIMARY KEY,
+    exam_version_id TEXT NOT NULL,
+    part_label TEXT NOT NULL,
+    title TEXT NOT NULL,
+    instructions TEXT,
+    shared_stem_blocks_json TEXT NOT NULL DEFAULT '[]',
+    scoring_rule TEXT NOT NULL DEFAULT 'standard_mcq',
+    points_per_question REAL NOT NULL DEFAULT 0.25,
+    total_points REAL NOT NULL DEFAULT 0,
+    order_index INTEGER NOT NULL,
+    FOREIGN KEY (exam_version_id) REFERENCES exam_versions(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_sections_version ON exam_sections(exam_version_id, order_index)`,
+  `CREATE TABLE IF NOT EXISTS exam_question_groups (
+    id TEXT PRIMARY KEY,
+    exam_version_id TEXT NOT NULL,
+    section_id TEXT NOT NULL,
+    title TEXT,
+    prompt_blocks_json TEXT NOT NULL DEFAULT '[]',
+    order_index INTEGER NOT NULL,
+    FOREIGN KEY (exam_version_id) REFERENCES exam_versions(id),
+    FOREIGN KEY (section_id) REFERENCES exam_sections(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_question_groups_version ON exam_question_groups(exam_version_id, order_index)`,
+  `CREATE TABLE IF NOT EXISTS exam_questions (
+    id TEXT PRIMARY KEY,
+    exam_version_id TEXT NOT NULL,
+    section_id TEXT NOT NULL,
+    group_id TEXT,
+    question_number INTEGER NOT NULL,
+    section_question_number INTEGER NOT NULL,
+    question_label TEXT NOT NULL,
+    question_type TEXT NOT NULL,
+    points REAL NOT NULL DEFAULT 0.25,
+    order_index INTEGER NOT NULL,
+    is_required INTEGER NOT NULL DEFAULT 1,
+    stem_blocks_json TEXT NOT NULL DEFAULT '[]',
+    choices_json TEXT NOT NULL DEFAULT '[]',
+    statements_json TEXT NOT NULL DEFAULT '[]',
+    answer_hint TEXT,
+    needs_review INTEGER NOT NULL DEFAULT 0,
+    review_note TEXT,
+    FOREIGN KEY (exam_version_id) REFERENCES exam_versions(id),
+    FOREIGN KEY (section_id) REFERENCES exam_sections(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_questions_version ON exam_questions(exam_version_id, order_index)`,
+  `CREATE TABLE IF NOT EXISTS question_components (
+    id TEXT PRIMARY KEY,
+    question_id TEXT NOT NULL,
+    exam_version_id TEXT NOT NULL,
+    component_type TEXT NOT NULL,
+    label TEXT,
+    content_text TEXT,
+    latex TEXT,
+    asset_id TEXT,
+    table_json TEXT,
+    order_index INTEGER NOT NULL,
+    FOREIGN KEY (question_id) REFERENCES exam_questions(id),
+    FOREIGN KEY (exam_version_id) REFERENCES exam_versions(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_question_components_q ON question_components(question_id, order_index)`,
+  `CREATE INDEX IF NOT EXISTS idx_question_components_ver ON question_components(exam_version_id)`,
+  `CREATE TABLE IF NOT EXISTS question_answer_keys (
+    id TEXT PRIMARY KEY,
+    question_id TEXT NOT NULL UNIQUE,
+    exam_version_id TEXT NOT NULL,
+    correct_choice TEXT,
+    true_false_keys_json TEXT,
+    accepted_short_answers_json TEXT,
+    normalization_rule_json TEXT,
+    rubric_blocks_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (question_id) REFERENCES exam_questions(id),
+    FOREIGN KEY (exam_version_id) REFERENCES exam_versions(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_answer_keys_version ON question_answer_keys(exam_version_id)`,
+  `CREATE TABLE IF NOT EXISTS import_batches (
+    id TEXT PRIMARY KEY,
+    source_mode TEXT NOT NULL,
+    total_files INTEGER NOT NULL DEFAULT 0,
+    succeeded_count INTEGER NOT NULL DEFAULT 0,
+    duplicate_count INTEGER NOT NULL DEFAULT 0,
+    needs_review_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    auto_publish INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL DEFAULT 'giaovien',
+    created_at TEXT NOT NULL,
+    completed_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS import_jobs (
+    id TEXT PRIMARY KEY,
+    batch_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    relative_path TEXT,
+    file_size INTEGER NOT NULL DEFAULT 0,
+    content_sha256 TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    progress_percent INTEGER NOT NULL DEFAULT 0,
+    step_message TEXT,
+    exam_id TEXT,
+    exam_version_id TEXT,
+    version_number INTEGER,
+    error_message TEXT,
+    warnings_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (batch_id) REFERENCES import_batches(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_import_jobs_batch ON import_jobs(batch_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS students (
+    id TEXT PRIMARY KEY,
+    student_code TEXT NOT NULL,
+    normalized_code TEXT NOT NULL,
+    full_name TEXT NOT NULL,
+    class_name TEXT NOT NULL,
+    pin_salt TEXT NOT NULL,
+    pin_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    UNIQUE(class_name, normalized_code)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_students_class ON students(class_name, normalized_code)`,
+  `CREATE TABLE IF NOT EXISTS exam_attempts (
+    id TEXT PRIMARY KEY,
+    student_id TEXT NOT NULL,
+    student_code TEXT NOT NULL,
+    student_name TEXT NOT NULL,
+    class_name TEXT NOT NULL,
+    exam_id TEXT NOT NULL,
+    exam_version_id TEXT NOT NULL,
+    version_number INTEGER NOT NULL,
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'in_progress',
+    started_at TEXT NOT NULL,
+    submitted_at TEXT,
+    expires_at TEXT NOT NULL,
+    duration_seconds INTEGER NOT NULL DEFAULT 0,
+    last_saved_at TEXT NOT NULL,
+    FOREIGN KEY (student_id) REFERENCES students(id),
+    FOREIGN KEY (exam_id) REFERENCES exams(id),
+    FOREIGN KEY (exam_version_id) REFERENCES exam_versions(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_attempts_exam ON exam_attempts(exam_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_attempts_student ON exam_attempts(student_id, exam_id)`,
+  `CREATE TABLE IF NOT EXISTS attempt_answers (
+    id TEXT PRIMARY KEY,
+    attempt_id TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    selected_choice TEXT,
+    true_false_answers_json TEXT,
+    short_answer_raw TEXT,
+    short_answer_normalized TEXT,
+    essay_text TEXT,
+    essay_asset_ids_json TEXT NOT NULL DEFAULT '[]',
+    is_correct INTEGER,
+    earned_points REAL NOT NULL DEFAULT 0,
+    max_points REAL NOT NULL DEFAULT 0,
+    teacher_comment TEXT,
+    graded_by TEXT,
+    graded_at TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(attempt_id, question_id),
+    FOREIGN KEY (attempt_id) REFERENCES exam_attempts(id),
+    FOREIGN KEY (question_id) REFERENCES exam_questions(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_attempt_answers_attempt ON attempt_answers(attempt_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_attempt_answers_question ON attempt_answers(question_id)`,
+  `CREATE TABLE IF NOT EXISTS exam_results (
+    id TEXT PRIMARY KEY,
+    attempt_id TEXT NOT NULL UNIQUE,
+    exam_id TEXT NOT NULL,
+    exam_version_id TEXT NOT NULL,
+    student_id TEXT NOT NULL,
+    objective_score REAL NOT NULL DEFAULT 0,
+    essay_score REAL NOT NULL DEFAULT 0,
+    total_score REAL NOT NULL DEFAULT 0,
+    max_score REAL NOT NULL DEFAULT 10,
+    grading_status TEXT NOT NULL DEFAULT 'auto_graded',
+    completed_seconds INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (attempt_id) REFERENCES exam_attempts(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_results_exam ON exam_results(exam_id, total_score DESC)`,
+  `CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT,
+    summary TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON audit_logs(created_at DESC)`,
+];
+
+const DEFAULT_SETTINGS: SystemSettings = {
+  autoPublishOnCleanImport: false,
+  defaultScoreReleaseMode: 'immediate',
+  defaultAllowRetake: true,
+  defaultEnableEssay: false,
+  classList: [
+    '6A1', '6A2', '6A3',
+    '7A1', '7A2', '7A3',
+    '8A1', '8A2', '8A3',
+    '9A1', '9A2', '9A3',
+    '10A1', '10A2',
+    '11A1', '11A2',
+    '12A1', '12A2',
+  ],
+  shortAnswerRules: DEFAULT_SHORT_ANSWER_CONFIG,
+};
+
+export async function getDb(): Promise<Client> {
+  const client = getRawClient();
+  if (!_schemaPromise) {
+    _schemaPromise = (async () => {
+      for (const stmt of SCHEMA_STATEMENTS) {
+        await client.execute(stmt);
+      }
+      const existing = await client.execute({
+        sql: `SELECT value_json FROM system_settings WHERE key = ?`,
+        args: ['global'],
+      });
+      if (existing.rows.length === 0) {
+        await client.execute({
+          sql: `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
+          args: ['global', JSON.stringify(DEFAULT_SETTINGS), new Date().toISOString()],
+        });
+      }
+    })().catch((err) => {
+      _schemaPromise = null;
+      throw err;
+    });
+  }
+  await _schemaPromise;
+  return client;
+}
+
+export async function getSystemSettings(): Promise<SystemSettings> {
+  const db = await getDb();
+  const res = await db.execute({
+    sql: `SELECT value_json FROM system_settings WHERE key = ?`,
+    args: ['global'],
+  });
+  if (res.rows.length === 0) {
+    return DEFAULT_SETTINGS;
+  }
+  try {
+    const parsed = JSON.parse(String(res.rows[0].value_json)) as Partial<SystemSettings>;
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      shortAnswerRules: {
+        ...DEFAULT_SHORT_ANSWER_CONFIG,
+        ...(parsed.shortAnswerRules || {}),
+      },
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export async function updateSystemSettings(partial: Partial<SystemSettings>): Promise<SystemSettings> {
+  const current = await getSystemSettings();
+  const next: SystemSettings = {
+    ...current,
+    ...partial,
+    shortAnswerRules: {
+      ...current.shortAnswerRules,
+      ...(partial.shortAnswerRules || {}),
+    },
+  };
+  const db = await getDb();
+  await db.execute({
+    sql: `INSERT INTO system_settings (key, value_json, updated_at)
+          VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: ['global', JSON.stringify(next), new Date().toISOString()],
+  });
+  return next;
+}
+
+export async function writeAuditLog(params: {
+  action: string;
+  actorRole: 'teacher' | 'sync_agent' | 'student' | 'system';
+  actorName: string;
+  targetType: string;
+  targetId?: string | null;
+  summary: string;
+  details?: Record<string, unknown>;
+}): Promise<void> {
+  const db = await getDb();
+  await db.execute({
+    sql: `INSERT INTO audit_logs (id, action, actor_role, actor_name, target_type, target_id, summary, details_json, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [
+      crypto.randomUUID(),
+      params.action,
+      params.actorRole,
+      params.actorName,
+      params.targetType,
+      params.targetId ?? null,
+      params.summary,
+      JSON.stringify(params.details ?? {}),
+      new Date().toISOString(),
+    ],
+  });
+}
