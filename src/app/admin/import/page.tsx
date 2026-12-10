@@ -92,7 +92,7 @@ export default function AdminBulkImportPage() {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   const [autoPublish, setAutoPublish] = useState(false);
-  const [enableEssay, setEnableEssay] = useState(false);
+  const [enableEssay, setEnableEssay] = useState(true);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
 

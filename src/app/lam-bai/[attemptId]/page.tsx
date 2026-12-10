@@ -484,6 +484,213 @@ export default function ExamTakingPage() {
                   </div>
                 )}
               </div>
+
+              {/* BẢNG ĐÁP ÁN TỔNG HỢP CẢ 3 PHẦN SAU KHI NỘP BÀI */}
+              {attempt.canViewResultsAndKeys ? (() => {
+                const mcqQs = questions.filter((q) => q.questionType === 'multiple_choice');
+                const tfQs = questions.filter((q) => q.questionType === 'true_false');
+                const saQs = questions.filter((q) => q.questionType === 'short_answer');
+                return (
+                  <div className="border-t border-slate-200 pt-4 space-y-4">
+                    <h3 className="text-sm font-extrabold uppercase tracking-wide text-teal-900">
+                      Bảng đáp án chính thức &amp; Đối chiếu bài làm
+                    </h3>
+
+                    {mcqQs.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-bold text-slate-700">
+                          Phần I. Trắc nghiệm nhiều phương án lựa chọn
+                        </div>
+                        <div className="overflow-x-auto rounded-xl border border-slate-200">
+                          <table className="min-w-full text-xs text-center border-collapse">
+                            <thead className="bg-slate-100 text-slate-700 font-bold">
+                              <tr>
+                                <th className="border-b border-r border-slate-200 px-2.5 py-2 text-left whitespace-nowrap">
+                                  Câu
+                                </th>
+                                {mcqQs.map((mq) => (
+                                  <th
+                                    key={mq.id}
+                                    className="border-b border-r last:border-r-0 border-slate-200 px-2.5 py-2 whitespace-nowrap"
+                                  >
+                                    {mq.questionLabel.replace(/^Câu\s*/i, '')}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr className="bg-emerald-50/60 font-bold text-emerald-900">
+                                <td className="border-b border-r border-slate-200 px-2.5 py-2 text-left whitespace-nowrap">
+                                  Đáp án
+                                </td>
+                                {mcqQs.map((mq) => (
+                                  <td
+                                    key={mq.id}
+                                    className="border-b border-r last:border-r-0 border-slate-200 px-2.5 py-2"
+                                  >
+                                    {mq.answerKey?.correctChoice || '—'}
+                                  </td>
+                                ))}
+                              </tr>
+                              <tr>
+                                <td className="border-r border-slate-200 px-2.5 py-2 text-left font-semibold text-slate-700 whitespace-nowrap">
+                                  Em chọn
+                                </td>
+                                {mcqQs.map((mq) => {
+                                  const picked = mq.savedAnswer?.selectedChoice || '';
+                                  const ok = picked && picked === mq.answerKey?.correctChoice;
+                                  return (
+                                    <td
+                                      key={mq.id}
+                                      className={`border-r last:border-r-0 border-slate-200 px-2.5 py-2 font-bold ${
+                                        !picked
+                                          ? 'text-slate-400'
+                                          : ok
+                                          ? 'text-emerald-700'
+                                          : 'text-rose-700 bg-rose-50/70'
+                                      }`}
+                                    >
+                                      {picked || '—'}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {tfQs.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-bold text-slate-700">
+                          Phần II. Bảng đáp án Trắc nghiệm Đúng / Sai
+                        </div>
+                        <div className="overflow-x-auto rounded-xl border border-slate-200">
+                          <table className="min-w-full text-xs border-collapse">
+                            <thead className="bg-slate-100 text-slate-700 font-bold">
+                              <tr>
+                                <th className="border-b border-r border-slate-200 px-3 py-2 text-left whitespace-nowrap">
+                                  Ý
+                                </th>
+                                {tfQs.map((tq) => (
+                                  <th
+                                    key={tq.id}
+                                    className="border-b border-r last:border-r-0 border-slate-200 px-3 py-2 text-center whitespace-nowrap"
+                                  >
+                                    {tq.questionLabel}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(['a', 'b', 'c', 'd'] as const).map((subKey) => (
+                                <tr key={subKey} className="border-b last:border-b-0 border-slate-200">
+                                  <td className="border-r border-slate-200 px-3 py-2 font-bold text-teal-900 bg-slate-50 whitespace-nowrap">
+                                    Ý {subKey})
+                                  </td>
+                                  {tfQs.map((tq) => {
+                                    const corr = tq.answerKey?.trueFalseKeys?.[subKey];
+                                    const stu = tq.savedAnswer?.trueFalseAnswers?.[subKey];
+                                    const isMatch = typeof corr === 'boolean' && stu === corr;
+                                    return (
+                                      <td
+                                        key={tq.id}
+                                        className="border-r last:border-r-0 border-slate-200 px-3 py-2 text-center whitespace-nowrap"
+                                      >
+                                        <span className="font-bold text-emerald-800">
+                                          {typeof corr === 'boolean' ? (corr ? 'Đúng' : 'Sai') : '—'}
+                                        </span>
+                                        <span
+                                          className={`ml-1.5 text-[11px] font-semibold ${
+                                            stu === null || stu === undefined
+                                              ? 'text-slate-400'
+                                              : isMatch
+                                              ? 'text-emerald-700'
+                                              : 'text-rose-700'
+                                          }`}
+                                        >
+                                          (Em:{' '}
+                                          {stu === true ? 'Đ' : stu === false ? 'S' : '—'})
+                                        </span>
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {saQs.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-bold text-slate-700">
+                          Phần III. Bảng đáp án Trả lời ngắn
+                        </div>
+                        <div className="overflow-x-auto rounded-xl border border-slate-200">
+                          <table className="min-w-full text-xs text-center border-collapse">
+                            <thead className="bg-slate-100 text-slate-700 font-bold">
+                              <tr>
+                                <th className="border-b border-r border-slate-200 px-3 py-2 text-left whitespace-nowrap">
+                                  Câu
+                                </th>
+                                {saQs.map((sq) => (
+                                  <th
+                                    key={sq.id}
+                                    className="border-b border-r last:border-r-0 border-slate-200 px-3 py-2 whitespace-nowrap"
+                                  >
+                                    {sq.questionLabel}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr className="bg-emerald-50/60 font-bold text-emerald-900">
+                                <td className="border-b border-r border-slate-200 px-3 py-2 text-left whitespace-nowrap">
+                                  Đáp số chuẩn
+                                </td>
+                                {saQs.map((sq) => (
+                                  <td
+                                    key={sq.id}
+                                    className="border-b border-r last:border-r-0 border-slate-200 px-3 py-2 font-mono"
+                                  >
+                                    {sq.answerKey?.acceptedShortAnswers?.join(' ; ') || '—'}
+                                  </td>
+                                ))}
+                              </tr>
+                              <tr>
+                                <td className="border-r border-slate-200 px-3 py-2 text-left font-semibold text-slate-700 whitespace-nowrap">
+                                  Đáp số của em
+                                </td>
+                                {saQs.map((sq) => {
+                                  const raw = sq.savedAnswer?.shortAnswerRaw?.trim() || '';
+                                  const ok = sq.savedAnswer?.isCorrect === true;
+                                  return (
+                                    <td
+                                      key={sq.id}
+                                      className={`border-r last:border-r-0 border-slate-200 px-3 py-2 font-mono font-bold ${
+                                        !raw
+                                          ? 'text-slate-400'
+                                          : ok
+                                          ? 'text-emerald-700'
+                                          : 'text-rose-700 bg-rose-50/70'
+                                      }`}
+                                    >
+                                      {raw || '—'}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })() : null}
             </section>
           ) : null}
 
@@ -626,82 +833,100 @@ export default function ExamTakingPage() {
                           </fieldset>
                         ) : null}
 
-                        {/* TYPE 2: TRUE / FALSE (a, b, c, d) */}
+                        {/* TYPE 2: TRUE / FALSE (a, b, c, d) — Bảng trả lời Đúng / Sai rõ ràng */}
                         {q.questionType === 'true_false' ? (
                           <div className="space-y-2.5">
-                            <p className="text-xs font-medium text-slate-500">
-                              Chọn <strong>Đúng</strong> hoặc <strong>Sai</strong> cho từng khẳng định a, b, c, d:
+                            <p className="text-xs font-semibold text-slate-600">
+                              Bảng chọn <strong>Đúng</strong> hoặc <strong>Sai</strong> cho từng ý a, b, c, d:
                             </p>
-                            {q.statements.map((st) => {
-                              const currentVal = draft.trueFalseAnswers?.[st.label];
-                              const correctVal = key?.trueFalseKeys?.[st.label];
-
-                              return (
-                                <div
-                                  key={st.label}
-                                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <span className="font-bold text-teal-800 mr-1.5">
-                                      {st.label})
-                                    </span>
-                                    <RichBlocks blocks={st.blocks} className="inline" />
-                                    {isSubmitted && typeof correctVal === 'boolean' ? (
-                                      <span className="ml-2 inline-block rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-900">
-                                        Đáp án: {correctVal ? 'Đúng' : 'Sai'}
-                                      </span>
-                                    ) : null}
-                                  </div>
-
-                                  <div
-                                    role="group"
-                                    aria-label={`Chọn Đúng hoặc Sai cho ý ${st.label}`}
-                                    className="grid grid-cols-2 sm:flex items-center gap-2.5 shrink-0 pt-1 sm:pt-0"
-                                  >
-                                    <button
-                                      type="button"
-                                      disabled={isSubmitted}
-                                      onClick={() =>
-                                        updateAnswer(q.id, (prev) => ({
-                                          ...prev,
-                                          trueFalseAnswers: {
-                                            ...(prev.trueFalseAnswers || {}),
-                                            [st.label]: true,
-                                          },
-                                        }))
-                                      }
-                                      className={`min-h-[44px] rounded-xl px-4 py-2.5 text-sm sm:text-base font-bold border transition-colors cursor-pointer ${
-                                        currentVal === true
-                                          ? 'bg-teal-600 text-white border-teal-600'
-                                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                                      }`}
-                                    >
+                            <div className="overflow-x-auto rounded-xl border border-slate-200">
+                              <table className="min-w-full text-sm border-collapse">
+                                <thead className="bg-slate-100 text-xs font-bold text-slate-700">
+                                  <tr>
+                                    <th className="border-b border-r border-slate-200 px-3 py-2 text-left">
+                                      Mệnh đề / Khẳng định
+                                    </th>
+                                    <th className="border-b border-r border-slate-200 px-3 py-2 text-center w-20">
                                       Đúng
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isSubmitted}
-                                      onClick={() =>
-                                        updateAnswer(q.id, (prev) => ({
-                                          ...prev,
-                                          trueFalseAnswers: {
-                                            ...(prev.trueFalseAnswers || {}),
-                                            [st.label]: false,
-                                          },
-                                        }))
-                                      }
-                                      className={`min-h-[44px] rounded-xl px-4 py-2.5 text-sm sm:text-base font-bold border transition-colors cursor-pointer ${
-                                        currentVal === false
-                                          ? 'bg-rose-600 text-white border-rose-600'
-                                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                                      }`}
-                                    >
+                                    </th>
+                                    <th className="border-b border-slate-200 px-3 py-2 text-center w-20">
                                       Sai
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {q.statements.map((st) => {
+                                    const currentVal = draft.trueFalseAnswers?.[st.label];
+                                    const correctVal = key?.trueFalseKeys?.[st.label];
+
+                                    return (
+                                      <tr
+                                        key={st.label}
+                                        className="border-b last:border-b-0 border-slate-200 bg-white hover:bg-slate-50/70"
+                                      >
+                                        <td className="border-r border-slate-200 p-3 align-middle">
+                                          <span className="font-bold text-teal-800 mr-1.5">
+                                            {st.label})
+                                          </span>
+                                          <RichBlocks blocks={st.blocks} className="inline" />
+                                          {isSubmitted && typeof correctVal === 'boolean' ? (
+                                            <span className="ml-2 inline-block rounded bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-900">
+                                              Đáp án: {correctVal ? 'Đúng' : 'Sai'}
+                                            </span>
+                                          ) : null}
+                                        </td>
+                                        <td className="border-r border-slate-200 p-2 text-center align-middle">
+                                          <button
+                                            type="button"
+                                            disabled={isSubmitted}
+                                            aria-label={`Chọn Đúng cho ý ${st.label}`}
+                                            onClick={() =>
+                                              updateAnswer(q.id, (prev) => ({
+                                                ...prev,
+                                                trueFalseAnswers: {
+                                                  ...(prev.trueFalseAnswers || {}),
+                                                  [st.label]: true,
+                                                },
+                                              }))
+                                            }
+                                            className={`min-h-[40px] w-full rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border transition-colors cursor-pointer ${
+                                              currentVal === true
+                                                ? 'bg-teal-600 text-white border-teal-600'
+                                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                            }`}
+                                          >
+                                            Đúng
+                                          </button>
+                                        </td>
+                                        <td className="p-2 text-center align-middle">
+                                          <button
+                                            type="button"
+                                            disabled={isSubmitted}
+                                            aria-label={`Chọn Sai cho ý ${st.label}`}
+                                            onClick={() =>
+                                              updateAnswer(q.id, (prev) => ({
+                                                ...prev,
+                                                trueFalseAnswers: {
+                                                  ...(prev.trueFalseAnswers || {}),
+                                                  [st.label]: false,
+                                                },
+                                              }))
+                                            }
+                                            className={`min-h-[40px] w-full rounded-xl px-3 py-2 text-xs sm:text-sm font-bold border transition-colors cursor-pointer ${
+                                              currentVal === false
+                                                ? 'bg-rose-600 text-white border-rose-600'
+                                                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                            }`}
+                                          >
+                                            Sai
+                                          </button>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
                           </div>
                         ) : null}
 
@@ -793,6 +1018,192 @@ export default function ExamTakingPage() {
                     </React.Fragment>
                   );
                 })}
+
+                {/* BẢNG PHIẾU TRẢ LỜI / BẢNG ĐÁP ÁN CUỐI PHẦN ĐÚNG/SAI */}
+                {secQuestions.some((sq) => sq.questionType === 'true_false') ? (() => {
+                  const tfSecQs = secQuestions.filter((sq) => sq.questionType === 'true_false');
+                  return (
+                    <div className="rounded-2xl border-2 border-teal-200 bg-teal-50/40 p-4 sm:p-5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-teal-950">
+                          Bảng đáp án của em — Phần Trắc nghiệm Đúng / Sai
+                        </h3>
+                        <span className="text-xs text-slate-600">
+                          {isSubmitted
+                            ? 'Đối chiếu lựa chọn của em với đáp án chuẩn'
+                            : 'Em có thể tích nhanh Đúng (Đ) / Sai (S) ngay tại bảng này'}
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto rounded-xl border border-teal-200 bg-white">
+                        <table className="min-w-full text-xs sm:text-sm border-collapse">
+                          <thead className="bg-slate-100 font-bold text-slate-800">
+                            <tr>
+                              <th className="border-b border-r border-slate-200 px-3 py-2.5 text-left whitespace-nowrap">
+                                Ý
+                              </th>
+                              {tfSecQs.map((tq) => (
+                                <th
+                                  key={tq.id}
+                                  className="border-b border-r last:border-r-0 border-slate-200 px-3 py-2.5 text-center whitespace-nowrap"
+                                >
+                                  {tq.questionLabel}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(['a', 'b', 'c', 'd'] as const).map((subK) => (
+                              <tr key={subK} className="border-b last:border-b-0 border-slate-200">
+                                <td className="border-r border-slate-200 px-3 py-2.5 font-bold text-teal-900 bg-slate-50 whitespace-nowrap">
+                                  Ý {subK})
+                                </td>
+                                {tfSecQs.map((tq) => {
+                                  const cur = answers[tq.id]?.trueFalseAnswers?.[subK];
+                                  const corr = tq.answerKey?.trueFalseKeys?.[subK];
+                                  return (
+                                    <td
+                                      key={tq.id}
+                                      className="border-r last:border-r-0 border-slate-200 p-2 text-center"
+                                    >
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={isSubmitted}
+                                          onClick={() =>
+                                            updateAnswer(tq.id, (prev) => ({
+                                              ...prev,
+                                              trueFalseAnswers: {
+                                                ...(prev.trueFalseAnswers || {}),
+                                                [subK]: true,
+                                              },
+                                            }))
+                                          }
+                                          className={`rounded-lg px-2.5 py-1 text-xs font-bold border cursor-pointer ${
+                                            cur === true
+                                              ? 'bg-teal-600 text-white border-teal-600'
+                                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                          }`}
+                                        >
+                                          Đúng
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isSubmitted}
+                                          onClick={() =>
+                                            updateAnswer(tq.id, (prev) => ({
+                                              ...prev,
+                                              trueFalseAnswers: {
+                                                ...(prev.trueFalseAnswers || {}),
+                                                [subK]: false,
+                                              },
+                                            }))
+                                          }
+                                          className={`rounded-lg px-2.5 py-1 text-xs font-bold border cursor-pointer ${
+                                            cur === false
+                                              ? 'bg-rose-600 text-white border-rose-600'
+                                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                                          }`}
+                                        >
+                                          Sai
+                                        </button>
+                                      </div>
+                                      {isSubmitted && typeof corr === 'boolean' ? (
+                                        <div className="mt-1 text-[11px] font-bold text-emerald-800">
+                                          Đ/án: {corr ? 'Đúng' : 'Sai'}
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })() : null}
+
+                {/* BẢNG PHIẾU TRẢ LỜI / BẢNG ĐÁP ÁN CUỐI PHẦN TRẢ LỜI NGẮN */}
+                {secQuestions.some((sq) => sq.questionType === 'short_answer') ? (() => {
+                  const saSecQs = secQuestions.filter((sq) => sq.questionType === 'short_answer');
+                  return (
+                    <div className="rounded-2xl border-2 border-teal-200 bg-teal-50/40 p-4 sm:p-5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-teal-950">
+                          Bảng đáp án của em — Phần Trả lời ngắn
+                        </h3>
+                        <span className="text-xs text-slate-600">
+                          {isSubmitted
+                            ? 'Đối chiếu đáp số của em với đáp số chuẩn'
+                            : 'Em có thể điền hoặc kiểm tra nhanh đáp số các câu ngay trong bảng'}
+                        </span>
+                      </div>
+                      <div className="overflow-x-auto rounded-xl border border-teal-200 bg-white">
+                        <table className="min-w-full text-xs sm:text-sm border-collapse">
+                          <thead className="bg-slate-100 font-bold text-slate-800">
+                            <tr>
+                              <th className="border-b border-r border-slate-200 px-3 py-2.5 text-left whitespace-nowrap">
+                                Câu
+                              </th>
+                              {saSecQs.map((sq) => (
+                                <th
+                                  key={sq.id}
+                                  className="border-b border-r last:border-r-0 border-slate-200 px-3 py-2.5 text-center whitespace-nowrap"
+                                >
+                                  {sq.questionLabel}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr>
+                              <td className="border-r border-slate-200 px-3 py-2.5 font-bold text-teal-900 bg-slate-50 whitespace-nowrap">
+                                Đáp số của em
+                              </td>
+                              {saSecQs.map((sq) => (
+                                <td
+                                  key={sq.id}
+                                  className="border-r last:border-r-0 border-slate-200 p-2 text-center"
+                                >
+                                  <input
+                                    type="text"
+                                    disabled={isSubmitted}
+                                    aria-label={`Đáp số ${sq.questionLabel}`}
+                                    value={answers[sq.id]?.shortAnswerRaw || ''}
+                                    onChange={(e) =>
+                                      updateAnswer(sq.id, (prev) => ({
+                                        ...prev,
+                                        shortAnswerRaw: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Điền số..."
+                                    className="w-24 sm:w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center font-mono text-sm font-bold text-slate-900 focus:border-teal-600 focus:outline-none"
+                                  />
+                                </td>
+                              ))}
+                            </tr>
+                            {isSubmitted && attempt.canViewResultsAndKeys ? (
+                              <tr className="border-t border-slate-200 bg-emerald-50/70">
+                                <td className="border-r border-slate-200 px-3 py-2 font-bold text-emerald-900 whitespace-nowrap">
+                                  Đáp số chuẩn
+                                </td>
+                                {saSecQs.map((sq) => (
+                                  <td
+                                    key={sq.id}
+                                    className="border-r last:border-r-0 border-slate-200 px-3 py-2 text-center font-mono font-bold text-emerald-900"
+                                  >
+                                    {sq.answerKey?.acceptedShortAnswers?.join(' ; ') || '—'}
+                                  </td>
+                                ))}
+                              </tr>
+                            ) : null}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })() : null}
               </section>
             );
           })}

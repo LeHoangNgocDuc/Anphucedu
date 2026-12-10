@@ -385,7 +385,7 @@ const DEFAULT_SETTINGS: SystemSettings = {
   autoPublishOnCleanImport: false,
   defaultScoreReleaseMode: 'immediate',
   defaultAllowRetake: true,
-  defaultEnableEssay: false,
+  defaultEnableEssay: true,
   classList: [
     '6A', '6B', '6C',
     '7A', '7B', '7C',
@@ -423,7 +423,7 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
   // 3. Ensure default settings & unified curriculum catalog exist
   const nowIso = new Date().toISOString();
   const existingSettings = await client.execute({
-    sql: `SELECT key FROM system_settings WHERE key IN ('global', 'curriculum_catalog')`,
+    sql: `SELECT key FROM system_settings WHERE key IN ('global', 'curriculum_catalog', 'essay_enabled_default_v1')`,
     args: [],
   });
   const presentKeys = new Set(existingSettings.rows.map((r) => String(r.key)));
@@ -443,8 +443,16 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
       try {
         const parsed = JSON.parse(String(gRow.rows[0].value_json)) as Partial<SystemSettings>;
         const list = Array.isArray(parsed.classList) ? parsed.classList : [];
+        let changedGlobal = false;
         if (list.includes('6A1') && list.includes('12A2') && !list.includes('6A')) {
           parsed.classList = DEFAULT_SETTINGS.classList;
+          changedGlobal = true;
+        }
+        if (!presentKeys.has('essay_enabled_default_v1') && parsed.defaultEnableEssay === false) {
+          parsed.defaultEnableEssay = true;
+          changedGlobal = true;
+        }
+        if (changedGlobal) {
           await client.execute({
             sql: `UPDATE system_settings SET value_json = ?, updated_at = ? WHERE key = 'global'`,
             args: [JSON.stringify(parsed), nowIso],
@@ -454,6 +462,19 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
         // ignore malformed json
       }
     }
+  }
+
+  // One-time migration: enable Phần IV Tự luận on all previously uploaded exams that contain essay questions
+  if (!presentKeys.has('essay_enabled_default_v1')) {
+    await client.execute({
+      sql: `UPDATE exams SET enable_essay = 1, updated_at = ?
+            WHERE id IN (SELECT DISTINCT exam_id FROM exam_versions WHERE has_essay = 1)`,
+      args: [nowIso],
+    });
+    await client.execute({
+      sql: `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
+      args: ['essay_enabled_default_v1', '"done"', nowIso],
+    });
   }
   if (!presentKeys.has('curriculum_catalog')) {
     await client.execute({

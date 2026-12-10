@@ -1510,13 +1510,24 @@ export async function parseStandardizedDocx(
         continue;
       }
 
-      // Check if table itself looks like an answer key table
+      // Check if table itself looks like an answer key table (MCQ, True/False, or Short Answer)
       const flatTbl = item.plainRows.map((r) => r.join(' ')).join(' ');
-      if (
-        /^\s*(?:Câu\s*1\b|1\s*[.:\-]\s*[A-D]\b)/i.test(flatTbl) &&
+      const isTfAnswerTbl =
+        item.plainRows.length >= 2 &&
+        item.plainRows[0].some((c) => /^Câu\s*\d+/i.test(c)) &&
+        item.plainRows
+          .slice(1)
+          .some((r) => r.some((c) => /^[a-d]\s*[).:\-]?\s*(?:Đúng|Sai|Đ|S)\b/i.test(c)));
+      const isSaAnswerTbl =
+        item.plainRows.length === 2 &&
+        /^Câu\b/i.test(item.plainRows[0]?.[0] || '') &&
+        /^(?:Đáp\s*(?:số|án)|Kết\s*quả)/i.test(item.plainRows[1]?.[0] || '');
+      const isMcqAnswerTbl =
+        /^\s*(?:Câu\s*\d+\b|\d+\s*[.:\-]\s*[A-D]\b)/i.test(flatTbl) &&
         (/^[1-9]\d*\s*[.:\-]\s*[A-D]\b/.test(item.plainRows[0]?.[0] || '') ||
-          /^Đáp\s*(?:số|án)/i.test(item.plainRows[1]?.[0] || ''))
-      ) {
+          /^Đáp\s*(?:số|án)/i.test(item.plainRows[1]?.[0] || ''));
+
+      if (isTfAnswerTbl || isSaAnswerTbl || isMcqAnswerTbl) {
         parseAnswerTable(item, currentSection);
         continue;
       }
@@ -1634,14 +1645,24 @@ export async function parseStandardizedDocx(
       continue;
     }
 
-    // Section-level BẢNG ĐÁP ÁN / LỜI GIẢI CHI TIẾT markers
-    if (/^BẢNG\s*ĐÁP\s*ÁN$/i.test(plain)) {
+    // Section-level BẢNG ĐÁP ÁN / LỜI GIẢI CHI TIẾT markers (e.g. "BẢNG ĐÁP ÁN (CÂU 13 – CÂU 14)", "HƯỚNG DẪN GIẢI CHI TIẾT PHẦN II")
+    if (/^BẢNG\s*ĐÁP\s*ÁN(?:\s*\([^)]*\)|\s*PHẦN\s*[IVX1-4]+|\s*[:.\-–].*)?$/i.test(plain)) {
       inAnswerTableZone = true;
       currentQuestion = null;
       inSolution = false;
       continue;
     }
-    if (/^(?:LỜI\s*GIẢI|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM))\s*CHI\s*TIẾT(?:\s*[:.])?$/i.test(plain)) {
+    if (
+      /^(?:LỜI\s*GIẢI|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM))(?:\s*CHI\s*TIẾT)?(?:\s*PHẦN\s*[IVX1-4]+)?(?:\s*[:.])?$/i.test(
+        plain
+      ) &&
+      !currentQuestion
+    ) {
+      inAnswerTableZone = false;
+      inSolution = false;
+      continue;
+    }
+    if (/^(?:LỜI\s*GIẢI|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM))\s*CHI\s*TIẾT(?:\s*PHẦN\s*[IVX1-4]+)?(?:\s*[:.])?$/i.test(plain)) {
       inAnswerTableZone = false;
       inSolution = false;
       continue;
@@ -1704,8 +1725,10 @@ export async function parseStandardizedDocx(
       (numberingInfo.questionNumIds.has(p.numId!) ||
         (p.pStyle === 'ListParagraph' && !/^[a-d]\s*[).]/i.test(plain)));
 
-    // Case 2: Explicit text prefix "Câu 1." / "Câu 1:" / "Bài 1."
-    const explicitQMatch = plain.match(/^(?:Câu|Bài)\s*(\d+)\s*[.:]\s*([\s\S]*)$/i);
+    // Case 2: Explicit text prefix "Câu 1." / "Câu 19 (1,0 điểm)." / "Bài 1 (1,5 điểm):"
+    const explicitQMatch = plain.match(
+      /^(?:Câu|Bài)\s*(\d+)\s*(?:\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)\s*)?[.:]\s*([\s\S]*)$/i
+    );
 
     if (isNumberedQuestion || explicitQMatch) {
       const sec = ensureSection();
@@ -1713,22 +1736,45 @@ export async function parseStandardizedDocx(
       const prevSecCount = sectionQCounters.get(sec.tempId) || 0;
       const secQNum = prevSecCount + 1;
       sectionQCounters.set(sec.tempId, secQNum);
+      const explicitQNum = explicitQMatch ? Number(explicitQMatch[1]) : null;
 
       let stemBlocks = [...p.blocks];
-      // Strip explicit "Câu X." prefix from stemBlocks so we render clean consistent badges
-      if (explicitQMatch && stemBlocks.length > 0 && stemBlocks[0].type === 'text') {
-        stemBlocks[0] = {
-          ...stemBlocks[0],
-          text: stemBlocks[0].text.replace(/^(?:Câu|Bài)\s*\d+\s*[.:]\s*/i, ''),
-        };
+      // Strip explicit "Câu X." or "Câu X ($1,0$ điểm)." prefix from stemBlocks so we render clean consistent badges
+      if (explicitQMatch) {
+        if (explicitQMatch[2]) {
+          // Points appeared inside prefix before `.` (may span text + formula($1,0$) + text(` điểm). `))
+          for (let bIdx = 0; bIdx < Math.min(stemBlocks.length, 5); bIdx++) {
+            const sb = stemBlocks[bIdx];
+            if (sb.type === 'text') {
+              const closeMatch = sb.text.match(/điểm\s*\)\s*[.:]\s*/i);
+              if (closeMatch && closeMatch.index !== undefined) {
+                const restTxt = sb.text.slice(closeMatch.index + closeMatch[0].length);
+                stemBlocks = [
+                  ...(restTxt ? [{ ...sb, text: restTxt }] : []),
+                  ...stemBlocks.slice(bIdx + 1),
+                ];
+                break;
+              }
+            }
+          }
+        } else if (stemBlocks.length > 0 && stemBlocks[0].type === 'text') {
+          stemBlocks[0] = {
+            ...stemBlocks[0],
+            text: stemBlocks[0].text.replace(/^(?:Câu|Bài)\s*\d+\s*[.:]\s*/i, ''),
+          };
+        }
       }
 
-      // Check if stem starts with explicit points like "(1,0 điểm) Thực hiện..."
+      // Check if stem starts with explicit points like "(1,0 điểm) Thực hiện..." or captured in "Câu 19 (1,0 điểm)."
       let qPoints = sec.pointsPerQuestion;
-      const stemPlain = blocksToPlainText(stemBlocks).trim();
-      const ptPrefixMatch = stemPlain.match(/^\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)\s*/i);
-      if (ptPrefixMatch) {
-        qPoints = Number(ptPrefixMatch[1].replace(',', '.'));
+      if (explicitQMatch?.[2]) {
+        qPoints = Number(explicitQMatch[2].replace(',', '.'));
+      } else {
+        const stemPlain = blocksToPlainText(stemBlocks).trim();
+        const ptPrefixMatch = stemPlain.match(/^\(\s*(\d+(?:[.,]\d+)?)\s*điểm\s*\)\s*/i);
+        if (ptPrefixMatch) {
+          qPoints = Number(ptPrefixMatch[1].replace(',', '.'));
+        }
       }
 
       let attachedGroupId: string | null = null;
@@ -1752,9 +1798,9 @@ export async function parseStandardizedDocx(
         tempId: qTempId,
         sectionTempId: sec.tempId,
         groupTempId: attachedGroupId,
-        questionNumber: globalQCounter,
+        questionNumber: explicitQNum || globalQCounter,
         sectionQuestionNumber: secQNum,
-        questionLabel: `Câu ${secQNum}`,
+        questionLabel: explicitQNum ? `Câu ${explicitQNum}` : `Câu ${secQNum}`,
         questionType: sec.defaultQuestionType,
         points: qPoints,
         orderIndex: questions.length,

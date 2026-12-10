@@ -1307,6 +1307,158 @@ export default function AdminExamPreviewPage() {
                     : 'space-y-6'
                 }
               >
+                {/* BẢNG ĐÁP ÁN TỔNG HỢP (TRẮC NGHIỆM, ĐÚNG/SAI, TRẢ LỜI NGẮN) CHO GIÁO VIÊN */}
+                {questions.length > 0 ? (() => {
+                  const mcqQs = questions.filter((q) => q.questionType === 'multiple_choice');
+                  const tfQs = questions.filter((q) => q.questionType === 'true_false');
+                  const saQs = questions.filter((q) => q.questionType === 'short_answer');
+                  if (mcqQs.length === 0 && tfQs.length === 0 && saQs.length === 0) return null;
+                  return (
+                    <div className="rounded-2xl border border-teal-200 bg-white p-4 sm:p-5 shadow-2xs space-y-4">
+                      <h3 className="text-sm font-extrabold uppercase tracking-wide text-teal-900">
+                        🔒 Bảng đáp án tổng hợp của đề (Giáo viên đối chiếu nhanh)
+                      </h3>
+
+                      {mcqQs.length > 0 ? (
+                        <div className="space-y-1">
+                          <div className="text-xs font-bold text-slate-700">
+                            Phần I. Trắc nghiệm nhiều phương án lựa chọn
+                          </div>
+                          <div className="overflow-x-auto rounded-xl border border-slate-200">
+                            <table className="min-w-full text-xs text-center border-collapse">
+                              <thead className="bg-slate-100 font-bold text-slate-700">
+                                <tr>
+                                  <th className="border-b border-r border-slate-200 px-2.5 py-1.5 text-left whitespace-nowrap">
+                                    Câu
+                                  </th>
+                                  {mcqQs.map((mq) => (
+                                    <th
+                                      key={mq.id}
+                                      className="border-b border-r last:border-r-0 border-slate-200 px-2.5 py-1.5 whitespace-nowrap"
+                                    >
+                                      {mq.questionLabel.replace(/^Câu\s*/i, '')}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <tr className="bg-emerald-50/60 font-bold text-emerald-900">
+                                  <td className="border-r border-slate-200 px-2.5 py-1.5 text-left whitespace-nowrap">
+                                    Đáp án
+                                  </td>
+                                  {mcqQs.map((mq) => (
+                                    <td
+                                      key={mq.id}
+                                      className="border-r last:border-r-0 border-slate-200 px-2.5 py-1.5"
+                                    >
+                                      {mq.answerKey.correctChoice || '—'}
+                                    </td>
+                                  ))}
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {tfQs.length > 0 ? (
+                        <div className="space-y-1">
+                          <div className="text-xs font-bold text-slate-700">
+                            Phần II. Bảng đáp án Trắc nghiệm Đúng / Sai
+                          </div>
+                          <div className="overflow-x-auto rounded-xl border border-slate-200">
+                            <table className="min-w-full text-xs border-collapse">
+                              <thead className="bg-slate-100 font-bold text-slate-700">
+                                <tr>
+                                  <th className="border-b border-r border-slate-200 px-3 py-1.5 text-left whitespace-nowrap">
+                                    Ý
+                                  </th>
+                                  {tfQs.map((tq) => (
+                                    <th
+                                      key={tq.id}
+                                      className="border-b border-r last:border-r-0 border-slate-200 px-3 py-1.5 text-center whitespace-nowrap"
+                                    >
+                                      {tq.questionLabel}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(['a', 'b', 'c', 'd'] as const).map((sk) => (
+                                  <tr key={sk} className="border-b last:border-b-0 border-slate-200">
+                                    <td className="border-r border-slate-200 px-3 py-1.5 font-bold text-teal-900 bg-slate-50 whitespace-nowrap">
+                                      {sk})
+                                    </td>
+                                    {tfQs.map((tq) => {
+                                      const kv = tq.answerKey.trueFalseKeys?.[sk];
+                                      return (
+                                        <td
+                                          key={tq.id}
+                                          className={`border-r last:border-r-0 border-slate-200 px-3 py-1.5 text-center font-bold ${
+                                            kv === true
+                                              ? 'text-emerald-800'
+                                              : kv === false
+                                              ? 'text-rose-700'
+                                              : 'text-amber-700'
+                                          }`}
+                                        >
+                                          {kv === true ? 'Đúng' : kv === false ? 'Sai' : 'Chưa rõ'}
+                                        </td>
+                                      );
+                                    })}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {saQs.length > 0 ? (
+                        <div className="space-y-1">
+                          <div className="text-xs font-bold text-slate-700">
+                            Phần III. Bảng đáp án Trả lời ngắn
+                          </div>
+                          <div className="overflow-x-auto rounded-xl border border-slate-200">
+                            <table className="min-w-full text-xs text-center border-collapse">
+                              <thead className="bg-slate-100 font-bold text-slate-700">
+                                <tr>
+                                  <th className="border-b border-r border-slate-200 px-3 py-1.5 text-left whitespace-nowrap">
+                                    Câu
+                                  </th>
+                                  {saQs.map((sq) => (
+                                    <th
+                                      key={sq.id}
+                                      className="border-b border-r last:border-r-0 border-slate-200 px-3 py-1.5 whitespace-nowrap"
+                                    >
+                                      {sq.questionLabel}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody>
+                                <tr className="bg-emerald-50/60 font-bold text-emerald-900">
+                                  <td className="border-r border-slate-200 px-3 py-1.5 text-left whitespace-nowrap">
+                                    Đáp số
+                                  </td>
+                                  {saQs.map((sq) => (
+                                    <td
+                                      key={sq.id}
+                                      className="border-r last:border-r-0 border-slate-200 px-3 py-1.5 font-mono"
+                                    >
+                                      {sq.answerKey.acceptedShortAnswers?.join(' ; ') || '—'}
+                                    </td>
+                                  ))}
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })() : null}
+
                 {sections.map((sec) => {
                   const secQuestions = questions.filter((q) => q.sectionId === sec.id);
                   const isExcludedEssaySection =

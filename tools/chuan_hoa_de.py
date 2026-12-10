@@ -120,6 +120,141 @@ def register_xml_namespaces(xml_bytes: bytes) -> None:
 # ============================================================================
 # 1. GIẢI MÃ MATHTYPE WMF & WORD OMML SANG MÃ TOÁN LATEX '$...$'
 # ============================================================================
+def strip_equivalence_in_math_segment(inner: str, is_display: bool = False) -> str:
+    """
+    Loại bỏ ký hiệu tương đương (\\Leftrightarrow, \\Longleftrightarrow, \\leftrightarrow, ⇔)
+    theo quy chuẩn GDPT 2018:
+    - Ở đầu hoặc cuối công thức: xóa bỏ hoàn toàn.
+    - Giữa hai bước biến đổi (cấp ngoặc 0): tách thành `$; $` (inline) hoặc `; \\quad ` (display).
+    - Bên trong ngoặc `{...}` hoặc môi trường `\\begin...\\end`: thay bằng `;\\; `.
+    """
+    equiv_re = r"(?:\\Longleftrightarrow|\\Leftrightarrow|\\leftrightarrow|⇔)"
+    s = re.sub(rf"^\s*{equiv_re}\s*", "", inner.strip())
+    s = re.sub(rf"\s*{equiv_re}\s*$", "", s).strip()
+    if not s:
+        return ""
+
+    # Walk character-by-character tracking brace depth and \begin...\end depth
+    tokens = re.split(rf"(\s*{equiv_re}\s*)", s)
+    if len(tokens) == 1:
+        return s
+
+    brace_depth = 0
+    env_depth = 0
+    out: list[str] = []
+    for tok in tokens:
+        if re.fullmatch(rf"\s*{equiv_re}\s*", tok):
+            if not out or not "".join(out).strip():
+                continue
+            if not is_display and brace_depth == 0 and env_depth == 0:
+                out.append("$; $")
+            else:
+                out.append(";\\; ")
+        else:
+            # Update depths from non-equiv chunk
+            env_depth += len(re.findall(r"\\begin\{[A-Za-z*]+\}", tok))
+            env_depth = max(0, env_depth - len(re.findall(r"\\end\{[A-Za-z*]+\}", tok)))
+            i = 0
+            while i < len(tok):
+                ch = tok[i]
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                i += 1
+            out.append(tok)
+
+    joined = "".join(out).strip()
+    # Clean up any empty `$ $` segments
+    joined = re.sub(r"\$\s*\$", "", joined)
+    return joined
+
+
+def remove_equivalence_in_text_with_latex(text: str) -> tuple[str, int]:
+    """Xóa toàn bộ dấu tương đương trong chuỗi văn bản chứa công thức $...$ / $$...$$."""
+    equiv_pat = re.compile(r"\\Longleftrightarrow|\\Leftrightarrow|\\leftrightarrow|⇔")
+    matches = equiv_pat.findall(text)
+    if not matches:
+        return text, 0
+
+    count = len(matches)
+
+    # 1. Display math $$...$$
+    def repl_display(m: re.Match) -> str:
+        cleaned = strip_equivalence_in_math_segment(m.group(1), is_display=True)
+        return f"$${cleaned}$$" if cleaned else ""
+
+    res = re.sub(r"\$\$([\s\S]*?)\$\$", repl_display, text)
+
+    # 2. Inline math $...$
+    def repl_inline(m: re.Match) -> str:
+        raw_inner = m.group(1)
+        had_leading = bool(
+            re.match(r"^\s*(?:\\Longleftrightarrow|\\Leftrightarrow|\\leftrightarrow|⇔)\s*$", raw_inner)
+        )
+        if had_leading:
+            return "; "
+        cleaned = strip_equivalence_in_math_segment(raw_inner, is_display=False)
+        return f"${cleaned}$" if cleaned else ""
+
+    res = re.sub(r"(?<!\$)\$(?!\$)([^$]+)\$(?!\$)", repl_inline, res)
+
+    # 3. Any remaining equivalence symbol outside $...$
+    res = re.sub(r"^\s*(?:\\Longleftrightarrow|\\Leftrightarrow|\\leftrightarrow|⇔)\s*", "", res)
+    res = re.sub(r"\s*(?:\\Longleftrightarrow|\\Leftrightarrow|\\leftrightarrow|⇔)\s*", "; ", res)
+    # Clean duplicate punctuation like `; ; ` or `ta được ; `
+    res = re.sub(r"(?::|,)\s*;\s*", ": ", res)
+    res = re.sub(r";\s*;", ";", res)
+    res = re.sub(r"^\s*;\s*", "", res)
+    return res, count
+
+
+def remove_equivalence_symbols_in_element(container: ET.Element, stats: dict) -> None:
+    """
+    Quét mọi đoạn văn <w:p> (kể cả bên trong bảng), gộp tạm các <w:t> nếu một dấu '\\Leftrightarrow'
+    hoặc '$...$' bị cắt ngang giữa các run của Word, rồi xóa sạch dấu tương đương.
+    """
+    equiv_check = re.compile(r"Leftrightarrow|leftrightarrow|⇔")
+    for p_el in container.iter(f"{{{W_NS}}}p"):
+        t_nodes = list(p_el.findall(f".//{{{W_NS}}}t"))
+        if not t_nodes:
+            continue
+        combined = "".join(t.text or "" for t in t_nodes)
+        if "\\begin{tikzpicture}" in combined or not equiv_check.search(combined):
+            continue
+
+        # Gom từng cụm <w:t> nhỏ nhất có số dấu '$' chẵn và không đứt nửa lệnh '\Left...' để giữ nguyên in đậm/nghiêng của từng run!
+        chunk: list[ET.Element] = []
+
+        def flush_chunk() -> None:
+            if not chunk:
+                return
+            txt = "".join(x.text or "" for x in chunk)
+            if equiv_check.search(txt):
+                cleaned_txt, cnt = remove_equivalence_in_text_with_latex(txt)
+                if cnt > 0:
+                    chunk[0].text = cleaned_txt
+                    chunk[0].set(XML_SPACE, "preserve")
+                    for ex in chunk[1:]:
+                        ex.text = ""
+                    stats["equiv_removed"] = stats.get("equiv_removed", 0) + cnt
+            chunk.clear()
+
+        for elem in p_el.iter():
+            tg = elem.tag.split("}")[-1]
+            if tg == "t":
+                chunk.append(elem)
+                cur_str = "".join(x.text or "" for x in chunk)
+                dollar_cnt = len(re.findall(r"(?<!\\)\$", cur_str))
+                ends_partial_cmd = bool(re.search(r"\\[A-Za-z]*$", cur_str))
+                if dollar_cnt % 2 == 0 and not ends_partial_cmd:
+                    flush_chunk()
+            elif tg in ("tab", "br", "drawing", "object", "pict"):
+                flush_chunk()
+        flush_chunk()
 def normalize_extracted_latex(raw: str) -> str:
     s = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
     for left, right in (("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$")):
@@ -1395,6 +1530,9 @@ def standardize_docx_bytes(raw_bytes: bytes, filename: str, rel_path: str = "") 
         wmf_cache: dict[str, str | None] = {}
         convert_inline_formulas_in_element(body, rel_map, zip_files, wmf_cache, stats)
 
+        # 1b. Xóa toàn bộ dấu tương đương (\Leftrightarrow, \Longleftrightarrow, ⇔) theo chuẩn GDPT 2018
+        remove_equivalence_symbols_in_element(body, stats)
+
         # 2. Sửa vị trí các biểu đồ câu hỏi bị đặt nhầm ngay dưới dòng 'Lời giải' (VD: es2.png trong 26_27_CKI)
         body_children = list(body)
         for idx in range(1, len(body_children)):
@@ -1459,7 +1597,7 @@ def standardize_docx_bytes(raw_bytes: bytes, filename: str, rel_path: str = "") 
                 if re.match(r"^(?:PHẦN\s|BẢNG\s*ĐÁP\s*ÁN)", t_k, flags=re.IGNORECASE):
                     break
                 stem_lines.insert(0, t_k)
-                if re.match(r"^(?:Câu|Bài)\s*\d+\s*[.:]", t_k, flags=re.IGNORECASE) or (
+                if re.match(r"^(?:Câu|Bài)\s*\d+\s*(?:\([^)]*điểm[^)]*\)\s*)?[.:]", t_k, flags=re.IGNORECASE) or (
                     body_children[k].find(f".//{{{W_NS}}}numPr") is not None
                 ):
                     break
@@ -1469,7 +1607,7 @@ def standardize_docx_bytes(raw_bytes: bytes, filename: str, rel_path: str = "") 
                 if not body_children[k].tag.endswith("}p"):
                     break
                 t_k = get_paragraph_plain_text(body_children[k])
-                if re.match(r"^(?:Câu|Bài)\s*\d+\s*[.:]|^PHẦN\s", t_k, flags=re.IGNORECASE) or (
+                if re.match(r"^(?:Câu|Bài)\s*\d+\s*(?:\([^)]*điểm[^)]*\)\s*)?[.:]|^PHẦN\s", t_k, flags=re.IGNORECASE) or (
                     body_children[k].find(f".//{{{W_NS}}}numPr") is not None
                 ):
                     break
@@ -1518,7 +1656,7 @@ def standardize_docx_bytes(raw_bytes: bytes, filename: str, rel_path: str = "") 
                 continue
 
             has_num_pr = child.find(f".//{{{W_NS}}}numPr") is not None
-            if has_num_pr or re.match(r"^(?:Câu|Bài)\s*\d+\s*[.:]", plain, flags=re.IGNORECASE):
+            if has_num_pr or re.match(r"^(?:Câu|Bài)\s*\d+\s*(?:\([^)]*điểm[^)]*\)\s*)?[.:]", plain, flags=re.IGNORECASE):
                 stats["questions_detected"] += 1
 
             std_sec = normalize_section_title(plain)
@@ -1665,7 +1803,7 @@ def main() -> int:
         dst_path.parent.mkdir(parents=True, exist_ok=True)
 
         raw_bytes = src_path.read_bytes()
-        digest = sha256_bytes(raw_bytes) + "_v3_latex_tikz_6_12"
+        digest = sha256_bytes(raw_bytes) + "_v4_no_equiv_6_12"
 
         if not args.force and processed_map.get(str(rel)) == digest and dst_path.exists():
             print(f"[BỎ QUA - ĐÃ CHUẨN HÓA] {rel}")
