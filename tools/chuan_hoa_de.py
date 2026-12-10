@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import re
 import struct
 import xml.etree.ElementTree as ET
@@ -678,6 +679,503 @@ def generate_tikz_for_geometry_figure(
         ])
         return "\n".join(lines)
 
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 6 (TOÁN 9): Mặt đồng hồ hình tròn tâm O (12 vạch số)
+    # -------------------------------------------------------------------------
+    if re.search(r"mặt\s*(?:một\s*chiếc\s*)?đồng\s*hồ", lower_comb) and re.search(r"vạch.*1.*12|tâm\s*\$?O\$?", combined):
+        lines = [
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (O) at (0, 0);",
+            "  \\draw[very thick] (O) circle (2.25);",
+            "  \\draw[thick, blue, ->] (O) -- (90:1.65);",
+            "  \\draw[very thick, red, ->] (O) -- (30:1.2);",
+        ]
+        for h in range(1, 13):
+            ang = 90 - h * 30
+            rad = math.radians(ang)
+            x1, y1 = round(2.02 * math.cos(rad), 2), round(2.02 * math.sin(rad), 2)
+            x2, y2 = round(2.25 * math.cos(rad), 2), round(2.25 * math.sin(rad), 2)
+            xl, yl = round(1.78 * math.cos(rad), 2), round(1.78 * math.sin(rad), 2)
+            lines.append(f"  \\draw[thick] ({x1}, {y1}) -- ({x2}, {y2});")
+            lines.append(f"  \\node[font=\\small] at ({xl}, {yl}) {{${h}$}};")
+        lines.extend([
+            "  \\tkzDrawPoints(O)",
+            "  \\node[below left] at (O) {$O$};",
+            "\\end{tikzpicture}",
+        ])
+        return "\n".join(lines)
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 7 (TOÁN 9): Đường tròn (O; R) trong mặt phẳng tọa độ Oxy
+    # -------------------------------------------------------------------------
+    if re.search(r"mặt\s*phẳng\s*tọa\s*độ\s*\$?Oxy\$?", combined) and re.search(r"đường\s*tròn\s*\$?\(O", combined):
+        r_m = re.search(r"\(O\s*;\s*(\d+(?:[.,]\d+)?)\)", combined)
+        r_lbl = r_m.group(1) if r_m else "5"
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=0.85]",
+            "  \\draw[gray!20] (-3.0, -3.0) grid (3.0, 3.0);",
+            "  \\draw[thick, ->] (-3.3, 0) -- (3.4, 0);",
+            "  \\draw[thick, ->] (0, -3.3) -- (0, 3.4);",
+            "  \\coordinate (O) at (0, 0);",
+            "  \\draw[very thick, blue] (O) circle (2.2);",
+            "  \\tkzDrawPoints(O)",
+            "  \\node[below right] at (3.3, 0) {$x$};",
+            "  \\node[left] at (0, 3.3) {$y$};",
+            "  \\node[below left] at (O) {$O$};",
+            f"  \\node[below right, blue] at (2.2, 0) {{${r_lbl}$}};",
+            f"  \\node[above left, blue] at (0, 2.2) {{${r_lbl}$}};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 8 (TOÁN 9): Hai tiếp tuyến cắt nhau MA, MB tới đường tròn (O)
+    # -------------------------------------------------------------------------
+    if re.search(r"tiếp\s*tuyến", lower_comb) and re.search(r"đường\s*tròn", lower_comb):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=0.95]",
+            "  \\coordinate (O) at (0, 0);",
+            "  \\coordinate (M) at (4.0, 0);",
+            "  \\coordinate (A) at (0.9, 1.66);",
+            "  \\coordinate (B) at (0.9, -1.66);",
+            "  \\coordinate (H) at (0.9, 0);",
+            "  \\draw[thick] (O) circle (1.89);",
+            "  \\draw[thick, blue] (M) -- (A);",
+            "  \\draw[thick, blue] (M) -- (B);",
+            "  \\draw[thick] (O) -- (A);",
+            "  \\draw[thick] (O) -- (B);",
+            "  \\draw[thick, dashed, red] (O) -- (M);",
+            "  \\draw[thick, dashed, gray] (A) -- (B);",
+            "  \\tkzMarkRightAngle[size=0.22](O,A,M)",
+            "  \\tkzMarkRightAngle[size=0.22](O,B,M)",
+            "  \\tkzMarkSegments[mark=|](M,A M,B)",
+            "  \\tkzDrawPoints(O,M,A,B,H)",
+            "  \\node[left] at (O) {$O$};",
+            "  \\node[right, blue] at (M) {$M$};",
+            "  \\node[above] at (A) {$A$};",
+            "  \\node[below] at (B) {$B$};",
+            "  \\node[below left] at (H) {$H$};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 9 (TOÁN 9): Đường tròn (O) và đường trung trực của bán kính OC
+    # -------------------------------------------------------------------------
+    if re.search(r"đường\s*trung\s*trực\s*của\s*(?:đoạn\s*thẳng\s*)?\$?OC\$?", combined):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (O) at (0, 0);",
+            "  \\coordinate (C) at (2.2, 0);",
+            "  \\coordinate (I) at (1.1, 0);",
+            "  \\coordinate (A) at (1.1, 1.91);",
+            "  \\coordinate (B) at (1.1, -1.91);",
+            "  \\draw[thick] (O) circle (2.2);",
+            "  \\draw[thick] (O) -- (C);",
+            "  \\draw[thick, blue] (1.1, -2.35) -- (1.1, 2.35);",
+            "  \\draw[thick, dashed, red] (O) -- (A) -- (C) -- (B) -- cycle;",
+            "  \\tkzMarkRightAngle[size=0.22, blue](A,I,C)",
+            "  \\tkzMarkSegments[mark=|](O,I I,C)",
+            "  \\tkzDrawPoints(O,C,I,A,B)",
+            "  \\node[left] at (O) {$O$};",
+            "  \\node[right] at (C) {$C$};",
+            "  \\node[below left, blue] at (I) {$I$};",
+            "  \\node[above right] at (A) {$A$};",
+            "  \\node[below right] at (B) {$B$};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 10 (TOÁN 9): Hình chữ nhật / Hình vuông nội tiếp đường tròn (O)
+    # -------------------------------------------------------------------------
+    if re.search(r"hình\s*(?:chữ\s*nhật|vuông)", lower_comb) and re.search(r"đường\s*tròn|ngoại\s*tiếp|cùng\s*thuộc\s*một\s*đường\s*tròn", lower_comb):
+        is_sq = bool(re.search(r"hình\s*vuông", lower_comb))
+        lbls_m = re.search(r"hình\s*(?:chữ\s*nhật|vuông)\s*\$?([A-Z])([A-Z])([A-Z])([A-Z])\$?", combined)
+        pA, pB, pC, pD = lbls_m.groups() if lbls_m else ("A", "B", "C", "D")
+        rx = 1.55 if is_sq else 1.85
+        ry = 1.55 if is_sq else 1.15
+        rad = round(math.hypot(rx, ry), 2)
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (O) at (0, 0);",
+            f"  \\coordinate ({pA}) at ({-rx}, {ry});",
+            f"  \\coordinate ({pB}) at ({rx}, {ry});",
+            f"  \\coordinate ({pC}) at ({rx}, {-ry});",
+            f"  \\coordinate ({pD}) at ({-rx}, {-ry});",
+            f"  \\draw[thick, blue] (O) circle ({rad});",
+            f"  \\draw[thick] ({pA}) -- ({pB}) -- ({pC}) -- ({pD}) -- cycle;",
+            f"  \\draw[thick, dashed, red] ({pA}) -- ({pC}) ({pB}) -- ({pD});",
+            f"  \\tkzMarkRightAngle[size=0.2]({pA},{pD},{pC})",
+            f"  \\tkzDrawPoints(O,{pA},{pB},{pC},{pD})",
+            "  \\node[above, red] at (0, 0.14) {$O$};",
+            f"  \\node[above left] at ({pA}) {{${pA}$}};",
+            f"  \\node[above right] at ({pB}) {{${pB}$}};",
+            f"  \\node[below right] at ({pC}) {{${pC}$}};",
+            f"  \\node[below left] at ({pD}) {{${pD}$}};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 11 (TOÁN 9): Hai tam giác vuông chung cạnh huyền nội tiếp đường tròn tâm I
+    # -------------------------------------------------------------------------
+    if re.search(r"cùng\s*thuộc\s*một\s*đường\s*tròn\s*tâm\s*\$?I\$?", combined) and re.search(r"cạnh\s*huyền|trung\s*tuyến", lower_comb):
+        is_bc = bool(re.search(r"cạnh\s*huyền\s*\$?BC\$?", combined))
+        if is_bc:
+            pL, pR, p1, p2 = "B", "C", "E", "D"
+        else:
+            pL, pR, p1, p2 = "A", "C", "B", "D"
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (I) at (0, 0);",
+            f"  \\coordinate ({pL}) at (-2.2, 0);",
+            f"  \\coordinate ({pR}) at (2.2, 0);",
+            f"  \\coordinate ({p1}) at (-0.9, 2.0);",
+            f"  \\coordinate ({p2}) at (1.15, 1.88);",
+            "  \\draw[thick, blue] (I) circle (2.2);",
+            f"  \\draw[thick] ({pL}) -- ({pR});",
+            f"  \\draw[thick] ({pL}) -- ({p1}) -- ({pR});",
+            f"  \\draw[thick] ({pL}) -- ({p2}) -- ({pR});",
+            f"  \\draw[thick, dashed, red] ({p1}) -- ({p2});",
+            f"  \\draw[thick, dashed, gray] (I) -- ({p1}) (I) -- ({p2});",
+            f"  \\tkzMarkRightAngle[size=0.22]({pL},{p1},{pR})",
+            f"  \\tkzMarkRightAngle[size=0.22]({pL},{p2},{pR})",
+            f"  \\tkzDrawPoints(I,{pL},{pR},{p1},{p2})",
+            "  \\node[below] at (I) {$I$};",
+            f"  \\node[left] at ({pL}) {{${pL}$}};",
+            f"  \\node[right] at ({pR}) {{${pR}$}};",
+            f"  \\node[above left] at ({p1}) {{${p1}$}};",
+            f"  \\node[above right] at ({p2}) {{${p2}$}};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 12 (TOÁN 9): Đường tròn (O) đường kính AB/BC & điểm thuộc đường tròn
+    # -------------------------------------------------------------------------
+    if re.search(r"đường\s*tròn\s*\$?\(O", combined) and re.search(r"đường\s*kính\s*\$?(?:AB|BC)\$?", combined):
+        diam_m = re.search(r"đường\s*kính\s*\$?([A-Z])([A-Z])\$?", combined)
+        p1, p2 = diam_m.groups() if diam_m else ("A", "B")
+        pt_m = re.search(r"điểm\s*\$?([A-Z])\$?\s*(?:nằm\s*trên|thuộc)\s*đường\s*tròn", combined)
+        pM = pt_m.group(1) if pt_m else ("M" if p1 == "A" else "A")
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (O) at (0, 0);",
+            f"  \\coordinate ({p1}) at (-2.2, 0);",
+            f"  \\coordinate ({p2}) at (2.2, 0);",
+            f"  \\coordinate ({pM}) at (-0.65, 2.1);",
+            f"  \\coordinate (H) at (-0.65, 0);",
+            "  \\draw[thick] (O) circle (2.2);",
+            f"  \\draw[thick] ({p1}) -- ({p2});",
+            f"  \\draw[thick, blue] ({p1}) -- ({pM}) -- ({p2});",
+            f"  \\draw[thick, dashed, red] ({pM}) -- (H);",
+            f"  \\tkzMarkRightAngle[size=0.22, blue]({p1},{pM},{p2})",
+            f"  \\tkzMarkRightAngle[size=0.2, red]({pM},H,{p2})",
+            f"  \\tkzDrawPoints(O,{p1},{p2},{pM},H)",
+            "  \\node[below] at (O) {$O$};",
+            f"  \\node[left] at ({p1}) {{${p1}$}};",
+            f"  \\node[right] at ({p2}) {{${p2}$}};",
+            f"  \\node[above] at ({pM}) {{${pM}$}};",
+            "  \\node[below, red] at (H) {$H$};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 13 (TOÁN 9): Đường tròn (O; R), dây cung AB/MN & góc ở tâm hoặc OH ⊥ AB
+    # -------------------------------------------------------------------------
+    if re.search(r"đường\s*tròn\s*\$?\(O", combined) and re.search(r"dây\s*cung|góc\s*ở\s*tâm|OH\s*\\perp", combined):
+        chord_m = re.search(r"dây\s*cung\s*\$?([A-Z])([A-Z])\$?", combined)
+        p1, p2 = chord_m.groups() if chord_m else ("A", "B")
+        deg_m = re.search(r"(\d{2,3})\s*(?:\^\{\\circ\}|\^\\circ|°)", combined)
+        deg_lbl = f"{deg_m.group(1)}^\\circ" if deg_m else ""
+        has_oh = bool(re.search(r"OH\s*\\perp", combined))
+        lines = [
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (O) at (0, 0);",
+            f"  \\coordinate ({p1}) at (-1.75, -1.28);",
+            f"  \\coordinate ({p2}) at (1.75, -1.28);",
+            "  \\coordinate (H) at (0, -1.28);",
+            "  \\draw[thick] (O) circle (2.17);",
+            f"  \\draw[thick, blue] ({p1}) -- ({p2});",
+            f"  \\draw[thick] (O) -- ({p1});",
+            f"  \\draw[thick] (O) -- ({p2});",
+        ]
+        if has_oh:
+            lines.extend([
+                "  \\draw[thick, dashed, red] (O) -- (H);",
+                f"  \\tkzMarkRightAngle[size=0.22, red](O,H,{p2})",
+                f"  \\tkzMarkSegments[mark=|]({p1},H H,{p2})",
+                f"  \\tkzDrawPoints(O,{p1},{p2},H)",
+                "  \\node[below, red] at (H) {$H$};",
+            ])
+        else:
+            lines.extend([
+                f"  \\tkzMarkAngle[size=0.52, red]({p1},O,{p2})",
+                f"  \\tkzDrawPoints(O,{p1},{p2})",
+            ])
+            if deg_lbl:
+                lines.append(f"  \\node[below, red] at (0, -0.58) {{${deg_lbl}$}};")
+        lines.extend([
+            "  \\node[above] at (O) {$O$};",
+            f"  \\node[below left] at ({p1}) {{${p1}$}};",
+            f"  \\node[below right] at ({p2}) {{${p2}$}};",
+            "\\end{tikzpicture}",
+        ])
+        return "\n".join(lines)
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 14 (TOÁN 9): Tòa tháp / Điểm quan sát 2 vị trí B, C thẳng hàng (AH ⊥ HC)
+    # -------------------------------------------------------------------------
+    if re.search(r"AH\s*\\perp\s*HC|hai\s*(?:xe|thuyền|điểm).*cùng\s*nằm", combined):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (H) at (0, 0);",
+            "  \\coordinate (A) at (0, 3.0);",
+            "  \\coordinate (B) at (2.1, 0);",
+            "  \\coordinate (C) at (4.8, 0);",
+            "  \\draw[thick] (H) -- (C);",
+            "  \\draw[very thick, blue] (H) -- (A);",
+            "  \\draw[thick, dashed, red] (A) -- (B);",
+            "  \\draw[thick, dashed, red] (A) -- (C);",
+            "  \\tkzMarkRightAngle[size=0.24](A,H,C)",
+            "  \\tkzMarkAngle[size=0.55, red](H,B,A)",
+            "  \\tkzMarkAngle[size=0.65, blue](H,C,A)",
+            "  \\tkzDrawPoints(A,H,B,C)",
+            "  \\node[above] at (A) {$A$};",
+            "  \\node[below left] at (H) {$H$};",
+            "  \\node[below] at (B) {$B$};",
+            "  \\node[below right] at (C) {$C$};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 15 (TOÁN 9): Tam giác vuông lượng giác thực tế (tia nắng, hải đăng, thang, cây gãy, khúc sông)
+    # -------------------------------------------------------------------------
+    if re.search(
+        r"tia\s*nắng|ngọn\s*hải\s*đăng|chiếc\s*thang|cây\s*cao.*gãy|chiều\s*rộng.*khúc\s*sông|tam\s*giác\s*\$?ABC\$?\s*vuông\s*tại\s*\$?[AB]\$?",
+        lower_comb,
+    ):
+        deg_m = re.search(r"(\d{2})\s*(?:\^\{\\circ\}|\^\\circ|°)", combined)
+        deg_lbl = f"{deg_m.group(1)}^\\circ" if deg_m else ""
+        right_at_a = bool(re.search(r"vuông\s*tại\s*\$?A\$?", combined))
+        pV, pTop, pRight = ("A", "B", "C") if right_at_a else ("B", "A", "C")
+        lines = [
+            "\\begin{tikzpicture}[scale=1.0]",
+            f"  \\coordinate ({pV}) at (0, 0);",
+            f"  \\coordinate ({pTop}) at (0, 2.85);",
+            f"  \\coordinate ({pRight}) at (4.2, 0);",
+            f"  \\draw[thick] ({pV}) -- ({pTop}) -- ({pRight}) -- cycle;",
+            f"  \\tkzMarkRightAngle[size=0.24]({pTop},{pV},{pRight})",
+            f"  \\tkzDrawPoints({pV},{pTop},{pRight})",
+            f"  \\node[below left] at ({pV}) {{${pV}$}};",
+            f"  \\node[above left] at ({pTop}) {{${pTop}$}};",
+            f"  \\node[below right] at ({pRight}) {{${pRight}$}};",
+        ]
+        if deg_lbl:
+            lines.append(f"  \\tkzMarkAngle[size=0.62, red]({pTop},{pRight},{pV})")
+            lines.append(f"  \\node[above left, red] at (3.45, 0.15) {{${deg_lbl}$}};")
+        lines.append("\\end{tikzpicture}")
+        return "\n".join(lines)
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 16 (TOÁN 8): Định lí Thalès (MN // BC) & Hình bình hành / Hình thang
+    # -------------------------------------------------------------------------
+    if re.search(r"thal[eè]s|MN\s*\\parallel\s*BC", combined, flags=re.IGNORECASE):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (A) at (0.6, 3.2);",
+            "  \\coordinate (B) at (-2.2, 0);",
+            "  \\coordinate (C) at (2.8, 0);",
+            "  \\coordinate (M) at ($(A)!0.48!(B)$);",
+            "  \\coordinate (N) at ($(A)!0.48!(C)$);",
+            "  \\draw[thick] (A) -- (B) -- (C) -- cycle;",
+            "  \\draw[thick, blue] (M) -- (N);",
+            "  \\tkzDrawPoints(A,B,C,M,N)",
+            "  \\node[above] at (A) {$A$};",
+            "  \\node[below left] at (B) {$B$};",
+            "  \\node[below right] at (C) {$C$};",
+            "  \\node[left, blue] at (M) {$M$};",
+            "  \\node[right, blue] at (N) {$N$};",
+            "\\end{tikzpicture}",
+        ])
+
+    if re.search(r"hình\s*bình\s*hành", lower_comb) and not re.search(r"vectơ|vector", lower_comb):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (D) at (-2.2, 0);",
+            "  \\coordinate (C) at (1.8, 0);",
+            "  \\coordinate (A) at (-1.0, 2.3);",
+            "  \\coordinate (B) at (3.0, 2.3);",
+            "  \\coordinate (O) at (0.4, 1.15);",
+            "  \\draw[thick] (A) -- (B) -- (C) -- (D) -- cycle;",
+            "  \\draw[thick, dashed, blue] (A) -- (C) (B) -- (D);",
+            "  \\tkzDrawPoints(A,B,C,D,O)",
+            "  \\node[above left] at (A) {$A$};",
+            "  \\node[above right] at (B) {$B$};",
+            "  \\node[below right] at (C) {$C$};",
+            "  \\node[below left] at (D) {$D$};",
+            "  \\node[above, blue] at (0.4, 1.25) {$O$};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 17 (TOÁN 9-12): Hình học không gian 3D (Nón, Trụ, Cầu, Chóp, Lăng trụ, Hình hộp)
+    # -------------------------------------------------------------------------
+    if re.search(r"hình\s*chóp\s*\$?S\.ABCD\$?", combined, flags=re.IGNORECASE):
+        is_perp_sa = bool(re.search(r"SA\s*\\perp", combined))
+        if is_perp_sa:
+            return "\n".join([
+                "\\begin{tikzpicture}[scale=0.95]",
+                "  \\coordinate (A) at (0, 0.8);",
+                "  \\coordinate (B) at (-1.4, -0.7);",
+                "  \\coordinate (C) at (2.3, -0.7);",
+                "  \\coordinate (D) at (3.4, 0.8);",
+                "  \\coordinate (S) at (0, 3.8);",
+                "  \\draw[thick] (S) -- (B) -- (C) -- (D) -- cycle;",
+                "  \\draw[thick] (S) -- (C);",
+                "  \\draw[thick, dashed, blue] (S) -- (A);",
+                "  \\draw[thick, dashed] (A) -- (B) (A) -- (D);",
+                "  \\tkzMarkRightAngle[size=0.24, blue](S,A,D)",
+                "  \\tkzDrawPoints(S,A,B,C,D)",
+                "  \\node[above] at (S) {$S$};",
+                "  \\node[left, blue] at (A) {$A$};",
+                "  \\node[below left] at (B) {$B$};",
+                "  \\node[below right] at (C) {$C$};",
+                "  \\node[right] at (D) {$D$};",
+                "\\end{tikzpicture}",
+            ])
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=0.95]",
+            "  \\coordinate (A) at (-1.3, 1.0);",
+            "  \\coordinate (B) at (-2.4, -0.4);",
+            "  \\coordinate (C) at (1.5, -0.4);",
+            "  \\coordinate (D) at (2.6, 1.0);",
+            "  \\coordinate (O) at (0.1, 0.3);",
+            "  \\coordinate (S) at (0.1, 3.6);",
+            "  \\draw[thick] (S) -- (B) -- (C) -- (D) -- cycle;",
+            "  \\draw[thick] (S) -- (C);",
+            "  \\draw[thick, dashed] (S) -- (A) -- (B) (A) -- (D);",
+            "  \\draw[thick, dashed, blue] (S) -- (O);",
+            "  \\tkzMarkRightAngle[size=0.22, blue](S,O,C)",
+            "  \\tkzDrawPoints(S,A,B,C,D,O)",
+            "  \\node[above] at (S) {$S$};",
+            "  \\node[left] at (A) {$A$};",
+            "  \\node[below left] at (B) {$B$};",
+            "  \\node[below right] at (C) {$C$};",
+            "  \\node[right] at (D) {$D$};",
+            "  \\node[below, blue] at (O) {$O$};",
+            "\\end{tikzpicture}",
+        ])
+
+    if re.search(r"hình\s*nón", lower_comb):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (S) at (0, 2.8);",
+            "  \\coordinate (O) at (0, 0);",
+            "  \\coordinate (A) at (-1.8, 0);",
+            "  \\coordinate (B) at (1.8, 0);",
+            "  \\draw[thick] (S) -- (A) (S) -- (B);",
+            "  \\draw[thick] (-1.8, 0) arc (180:360:1.8 and 0.52);",
+            "  \\draw[thick, dashed] (1.8, 0) arc (0:180:1.8 and 0.52);",
+            "  \\draw[thick, dashed, red] (S) -- (O) -- (B);",
+            "  \\tkzMarkRightAngle[size=0.22, red](S,O,B)",
+            "  \\tkzDrawPoints(S,O)",
+            "  \\node[above] at (S) {$S$};",
+            "  \\node[below] at (O) {$O$};",
+            "  \\node[left, red] at (-0.05, 1.4) {$h$};",
+            "  \\node[below, red] at (0.9, -0.05) {$r$};",
+            "\\end{tikzpicture}",
+        ])
+
+    if re.search(r"hình\s*trụ", lower_comb):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (O) at (0, 0);",
+            "  \\coordinate (O1) at (0, 2.8);",
+            "  \\coordinate (R) at (1.7, 0);",
+            "  \\draw[thick] (-1.7, 0) -- (-1.7, 2.8);",
+            "  \\draw[thick] (1.7, 0) -- (1.7, 2.8);",
+            "  \\draw[thick] (O1) ellipse (1.7 and 0.48);",
+            "  \\draw[thick] (-1.7, 0) arc (180:360:1.7 and 0.48);",
+            "  \\draw[thick, dashed] (1.7, 0) arc (0:180:1.7 and 0.48);",
+            "  \\draw[thick, dashed, red] (O) -- (O1);",
+            "  \\draw[thick, dashed, red] (O) -- (R);",
+            "  \\tkzMarkRightAngle[size=0.22, red](O1,O,R)",
+            "  \\tkzDrawPoints(O,O1)",
+            "  \\node[below] at (O) {$O$};",
+            "  \\node[above] at (O1) {$O'$};",
+            "  \\node[left, red] at (-0.05, 1.4) {$h$};",
+            "  \\node[below, red] at (0.85, -0.05) {$r$};",
+            "\\end{tikzpicture}",
+        ])
+
+    if re.search(r"hình\s*cầu|mặt\s*cầu|Oxyz", combined):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=0.95]",
+            "  \\coordinate (O) at (0, 0);",
+            "  \\draw[thick, ->] (O) -- (-1.9, -1.35);",
+            "  \\draw[thick, ->] (O) -- (3.4, 0);",
+            "  \\draw[thick, ->] (O) -- (0, 3.1);",
+            "  \\coordinate (I) at (1.6, 1.35);",
+            "  \\draw[thick, blue] (I) circle (1.25);",
+            "  \\draw[thick, blue] (0.35, 1.35) arc (180:360:1.25 and 0.36);",
+            "  \\draw[thick, dashed, blue] (2.85, 1.35) arc (0:180:1.25 and 0.36);",
+            "  \\draw[thick, red] (I) -- (2.85, 1.35);",
+            "  \\tkzDrawPoints(O,I)",
+            "  \\node[below left] at (-1.9, -1.35) {$x$};",
+            "  \\node[right] at (3.4, 0) {$y$};",
+            "  \\node[above] at (0, 3.1) {$z$};",
+            "  \\node[above left] at (O) {$O$};",
+            "  \\node[above left, blue] at (I) {$I$};",
+            "  \\node[above, red] at (2.2, 1.4) {$R$};",
+            "\\end{tikzpicture}",
+        ])
+
+    # -------------------------------------------------------------------------
+    # MẪU HÌNH 18 (TOÁN 10-12): Đồ thị hàm số (Parabol, Bậc 3, Phân thức, Tích phân)
+    # -------------------------------------------------------------------------
+    if re.search(r"diện\s*tích\s*hình\s*phẳng|tích\s*phân.*gạch\s*chéo|phần\s*tô\s*đậm", lower_comb):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=0.88]",
+            "  \\draw[gray!20] (-1.0, -1.0) grid (4.0, 3.5);",
+            "  \\fill[teal!20, fill opacity=0.65, domain=0.5:2.8, samples=50] (0.5, 0) -- plot (\\x, {0.35*\\x^2 + 0.4}) -- (2.8, 0) -- cycle;",
+            "  \\draw[thick, ->] (-1.2, 0) -- (4.2, 0);",
+            "  \\draw[thick, ->] (0, -1.2) -- (0, 3.8);",
+            "  \\draw[very thick, blue, domain=-0.8:3.1, samples=60] plot (\\x, {0.35*\\x^2 + 0.4});",
+            "  \\draw[thick, dashed, red] (0.5, 0) -- (0.5, 0.49);",
+            "  \\draw[thick, dashed, red] (2.8, 0) -- (2.8, 3.14);",
+            "  \\node[below right] at (4.1, 0) {$x$};",
+            "  \\node[left] at (0, 3.7) {$y$};",
+            "  \\node[below left] at (0, 0) {$O$};",
+            "  \\node[below, red] at (0.5, 0) {$a$};",
+            "  \\node[below, red] at (2.8, 0) {$b$};",
+            "  \\node[above, teal] at (1.7, 0.55) {$S$};",
+            "\\end{tikzpicture}",
+        ])
+
+    if re.search(r"parabol|hàm\s*số\s*bậc\s*hai", lower_comb) and re.search(r"đồ\s*thị", lower_comb):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=0.85]",
+            "  \\draw[gray!20] (-2.5, -2.0) grid (3.5, 4.0);",
+            "  \\draw[thick, ->] (-2.8, 0) -- (3.8, 0);",
+            "  \\draw[thick, ->] (0, -2.3) -- (0, 4.2);",
+            "  \\draw[very thick, blue, domain=-1.3:3.3, samples=60] plot (\\x, {(\\x - 1)^2 - 1.5});",
+            "  \\draw[dashed, red] (1, -2.1) -- (1, 3.8);",
+            "  \\node[below right] at (3.7, 0) {$x$};",
+            "  \\node[left] at (0, 4.1) {$y$};",
+            "  \\node[below left] at (0, 0) {$O$};",
+            "\\end{tikzpicture}",
+        ])
+
+    if re.search(r"đồ\s*thị.*bậc\s*ba|ax\^3", lower_comb):
+        return "\n".join([
+            "\\begin{tikzpicture}[scale=0.85]",
+            "  \\draw[gray!20] (-2.5, -2.5) grid (3.0, 3.5);",
+            "  \\draw[thick, ->] (-2.8, 0) -- (3.3, 0);",
+            "  \\draw[thick, ->] (0, -2.8) -- (0, 3.8);",
+            "  \\draw[very thick, blue, domain=-1.95:2.15, samples=70] plot (\\x, {0.5*\\x^3 - 1.5*\\x + 0.5});",
+            "  \\node[below right] at (3.2, 0) {$x$};",
+            "  \\node[left] at (0, 3.7) {$y$};",
+            "  \\node[below left] at (0, 0) {$O$};",
+            "\\end{tikzpicture}",
+        ])
+
     return None
 
 
@@ -1167,7 +1665,7 @@ def main() -> int:
         dst_path.parent.mkdir(parents=True, exist_ok=True)
 
         raw_bytes = src_path.read_bytes()
-        digest = sha256_bytes(raw_bytes) + "_v2_latex_tikz"
+        digest = sha256_bytes(raw_bytes) + "_v3_latex_tikz_6_12"
 
         if not args.force and processed_map.get(str(rel)) == digest and dst_path.exists():
             print(f"[BỎ QUA - ĐÃ CHUẨN HÓA] {rel}")

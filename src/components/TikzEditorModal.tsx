@@ -2,91 +2,15 @@
 
 import { Check, Trash2, X } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  TIKZ_GRADE_TABS,
+  TIKZ_TEMPLATES_6_TO_12,
+  type TikzTemplateItem,
+} from '@/lib/tikz-templates';
 import { compileTikzToSvg } from '@/lib/tikz-to-svg';
 import type { ContentBlock } from '@/lib/types';
 
 export type TikzContentBlock = Extract<ContentBlock, { type: 'tikz' }>;
-
-const TIKZ_TEMPLATES: Array<{ label: string; code: string }> = [
-  {
-    label: 'Hai đường thẳng song song a // b',
-    code: `\\begin{tikzpicture}[scale=1.0]
-  \\draw[thick] (-3.2, 1.2) -- (3.2, 1.2);
-  \\draw[thick] (-3.2, -1.2) -- (3.2, -1.2);
-  \\draw[thick, blue] (-1.2, -2.0) -- (1.2, 2.0);
-  \\coordinate (A) at (0.72, 1.2);
-  \\coordinate (B) at (-0.72, -1.2);
-  \\coordinate (Ar) at (2.5, 1.2);
-  \\coordinate (Br) at (2.5, -1.2);
-  \\coordinate (Ct) at (1.2, 2.0);
-  \\tkzMarkAngle[size=0.55, red](B,A,Ar)
-  \\tkzMarkAngle[size=0.55, blue](Br,B,A)
-  \\tkzDrawPoints(A,B)
-  \\node[above left] at (A) {$A$};
-  \\node[above left] at (B) {$B$};
-  \\node[above] at (2.9, 1.2) {$a$};
-  \\node[above] at (2.9, -1.2) {$b$};
-  \\node[right, blue] at (1.2, 1.95) {$c$};
-  \\node[below right, red] at (1.05, 0.95) {$116^\\circ$};
-  \\node[right, blue] at (-0.05, -0.95) {$x$};
-\\end{tikzpicture}`,
-  },
-  {
-    label: 'Tam giác cân & đường trung tuyến/cao',
-    code: `\\begin{tikzpicture}[scale=1.0]
-  \\coordinate (B) at (-2.4, 0);
-  \\coordinate (C) at (2.4, 0);
-  \\coordinate (H) at (0, 0);
-  \\coordinate (A) at (0, 3.1);
-  \\draw[thick] (A) -- (B) -- (C) -- cycle;
-  \\draw[thick, dashed, blue] (A) -- (H);
-  \\tkzMarkRightAngle[size=0.25](C,H,A)
-  \\tkzMarkSegments[mark=|](A,B A,C)
-  \\tkzMarkSegments[mark=||](B,H H,C)
-  \\tkzDrawPoints(A,B,C,H)
-  \\node[above] at (A) {$A$};
-  \\node[below left] at (B) {$B$};
-  \\node[below right] at (C) {$C$};
-  \\node[below] at (H) {$H$};
-\\end{tikzpicture}`,
-  },
-  {
-    label: 'Tam giác vuông & phân giác',
-    code: `\\begin{tikzpicture}[scale=1.0]
-  \\coordinate (A) at (0, 0);
-  \\coordinate (B) at (0, 3.0);
-  \\coordinate (C) at (4.4, 0);
-  \\coordinate (D) at (1.55, 0);
-  \\coordinate (E) at ($(B)!(D)!(C)$);
-  \\draw[thick] (A) -- (B) -- (C) -- cycle;
-  \\draw[thick, blue] (B) -- (D);
-  \\draw[thick, dashed, red] (D) -- (E);
-  \\tkzMarkRightAngle[size=0.25](B,A,C)
-  \\tkzMarkRightAngle[size=0.25, red](D,E,C)
-  \\tkzDrawPoints(A,B,C,D,E)
-  \\node[below left] at (A) {$A$};
-  \\node[above left] at (B) {$B$};
-  \\node[below right] at (C) {$C$};
-  \\node[below, blue] at (D) {$D$};
-  \\node[above right, red] at (E) {$E$};
-\\end{tikzpicture}`,
-  },
-  {
-    label: 'Tia số nằm ngang',
-    code: `\\begin{tikzpicture}[scale=1.0]
-  \\draw[thick, ->] (0, 0) -- (7.4, 0);
-  \\draw[thick] (0, -0.15) -- (0, 0.15);
-  \\coordinate (A) at (1.8, 0);
-  \\coordinate (B) at (4.0, 0);
-  \\coordinate (C) at (6.0, 0);
-  \\tkzDrawPoints(A,B,C)
-  \\node[below] at (0, -0.15) {$0$};
-  \\node[below] at (A) {$a$};
-  \\node[below] at (B) {$b$};
-  \\node[below] at (C) {$c$};
-\\end{tikzpicture}`,
-  },
-];
 
 export function TikzEditorModal({
   open,
@@ -106,13 +30,19 @@ export function TikzEditorModal({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [code, setCode] = useState('');
   const [caption, setCaption] = useState('');
+  const [activeGrade, setActiveGrade] = useState<TikzTemplateItem['grade']>('9');
+
+  const gradeTemplates = useMemo(
+    () => TIKZ_TEMPLATES_6_TO_12.filter((t) => t.grade === activeGrade),
+    [activeGrade]
+  );
 
   useEffect(() => {
     if (!open) {
       if (dialogRef.current?.open) dialogRef.current.close();
       return;
     }
-    setCode(initialBlock?.code || TIKZ_TEMPLATES[0].code);
+    setCode(initialBlock?.code || TIKZ_TEMPLATES_6_TO_12[0].code);
     setCaption(initialBlock?.caption || '');
     requestAnimationFrame(() => {
       if (dialogRef.current && !dialogRef.current.open) {
@@ -152,14 +82,32 @@ export function TikzEditorModal({
       </div>
 
       <div className="p-5 space-y-4 overflow-y-auto max-h-[calc(94dvh-130px)]">
-        <div>
-          <div className="text-xs font-bold text-slate-700 mb-1.5">
-            Mẫu hình học LaTeX TikZ chèn nhanh:
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-slate-700">
+              Thư viện mẫu hình học &amp; đồ thị LaTeX TikZ (Toán 6 – Toán 12):
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {TIKZ_GRADE_TABS.map((tab) => (
+                <button
+                  key={tab.grade}
+                  type="button"
+                  onClick={() => setActiveGrade(tab.grade)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold cursor-pointer transition-colors ${
+                    activeGrade === tab.grade
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {TIKZ_TEMPLATES.map((tpl) => (
+            {gradeTemplates.map((tpl) => (
               <button
-                key={tpl.label}
+                key={tpl.id}
                 type="button"
                 onClick={() => setCode(tpl.code)}
                 className="rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 hover:border-teal-600 hover:bg-teal-50 cursor-pointer"

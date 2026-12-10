@@ -387,13 +387,13 @@ const DEFAULT_SETTINGS: SystemSettings = {
   defaultAllowRetake: true,
   defaultEnableEssay: false,
   classList: [
-    '6A1', '6A2', '6A3',
-    '7A1', '7A2', '7A3',
-    '8A1', '8A2', '8A3',
-    '9A1', '9A2', '9A3',
-    '10A1', '10A2',
-    '11A1', '11A2',
-    '12A1', '12A2',
+    '6A', '6B', '6C',
+    '7A', '7B', '7C',
+    '8A', '8B', '8C',
+    '9A', '9B', '9C',
+    '10A', '10B', '10C',
+    '11A', '11B', '11C',
+    '12A', '12B', '12C',
   ],
   shortAnswerRules: DEFAULT_SHORT_ANSWER_CONFIG,
 };
@@ -433,6 +433,27 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
       sql: `INSERT INTO system_settings (key, value_json, updated_at) VALUES (?, ?, ?)`,
       args: ['global', JSON.stringify(DEFAULT_SETTINGS), nowIso],
     });
+  } else {
+    // One-time safe migration: upgrade legacy default class list (6A1..12A2) -> 6A..12C
+    const gRow = await client.execute({
+      sql: `SELECT value_json FROM system_settings WHERE key = 'global'`,
+      args: [],
+    });
+    if (gRow.rows.length > 0) {
+      try {
+        const parsed = JSON.parse(String(gRow.rows[0].value_json)) as Partial<SystemSettings>;
+        const list = Array.isArray(parsed.classList) ? parsed.classList : [];
+        if (list.includes('6A1') && list.includes('12A2') && !list.includes('6A')) {
+          parsed.classList = DEFAULT_SETTINGS.classList;
+          await client.execute({
+            sql: `UPDATE system_settings SET value_json = ?, updated_at = ? WHERE key = 'global'`,
+            args: [JSON.stringify(parsed), nowIso],
+          });
+        }
+      } catch {
+        // ignore malformed json
+      }
+    }
   }
   if (!presentKeys.has('curriculum_catalog')) {
     await client.execute({

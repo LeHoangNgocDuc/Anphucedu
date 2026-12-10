@@ -87,11 +87,15 @@ interface ParsedStyle {
   hasStroke: boolean;
   fill: string;
   hasFill: boolean;
+  fillOpacity?: number;
+  opacity?: number;
   strokeWidth: number;
   dashArray?: string;
   arrowStart?: 'arrow' | 'bar';
   arrowEnd?: 'arrow' | 'bar';
   roundedRadius?: number;
+  domain?: [number, number];
+  samples?: number;
   anchorDx: number;
   anchorDy: number;
   textAnchor: 'start' | 'middle' | 'end';
@@ -172,6 +176,20 @@ function parseStyleOptions(optStr: string | undefined, cmd: string): ParsedStyle
     } else if (key === 'fill') {
       st.hasFill = val !== 'none';
       st.fill = val ? resolveTikzColor(val, '#f8fafc') : '#0f172a';
+    } else if (key === 'fill opacity') {
+      const n = parseFloat(val);
+      if (Number.isFinite(n)) st.fillOpacity = Math.min(1, Math.max(0, n));
+    } else if (key === 'opacity') {
+      const n = parseFloat(val);
+      if (Number.isFinite(n)) st.opacity = Math.min(1, Math.max(0, n));
+    } else if (key === 'domain') {
+      const dm = val.split(':').map((s) => parseFloat(s.trim()));
+      if (dm.length === 2 && Number.isFinite(dm[0]) && Number.isFinite(dm[1])) {
+        st.domain = [dm[0], dm[1]];
+      }
+    } else if (key === 'samples') {
+      const n = parseInt(val, 10);
+      if (Number.isFinite(n) && n >= 4) st.samples = Math.min(200, n);
     } else if (key === 'color' || key === 'text') {
       const c = resolveTikzColor(val, '#0f172a');
       st.textColor = c;
@@ -236,6 +254,103 @@ function parseStyleOptions(optStr: string | undefined, cmd: string): ParsedStyle
   }
 
   return st;
+}
+
+/**
+ * Bộ tính biểu thức Toán an toàn (không dùng eval) cho lệnh TikZ `plot (\x, {expr})`
+ * Hỗ trợ: +, -, *, /, ^, ngoặc (), biến \x / x, hằng số pi, e, hàm sin, cos, tan, sqrt, abs, ln, exp.
+ */
+function evalTikzMathExpr(rawExpr: string, xVal: number): number {
+  const s = rawExpr
+    .replace(/\\x\b/g, '(x)')
+    .replace(/deg\s*\(/g, '(')
+    .replace(/\s+/g, '');
+  let pos = 0;
+
+  const peek = () => s[pos] || '';
+
+  const parseExpr = (): number => {
+    let left = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = s[pos++];
+      const right = parseTerm();
+      left = op === '+' ? left + right : left - right;
+    }
+    return left;
+  };
+
+  const parseTerm = (): number => {
+    let left = parseUnary();
+    while (peek() === '*' || peek() === '/') {
+      const op = s[pos++];
+      const right = parseUnary();
+      left = op === '*' ? left * right : right === 0 ? NaN : left / right;
+    }
+    return left;
+  };
+
+  const parseUnary = (): number => {
+    if (peek() === '+') {
+      pos++;
+      return parseUnary();
+    }
+    if (peek() === '-') {
+      pos++;
+      return -parseUnary();
+    }
+    return parsePower();
+  };
+
+  const parsePower = (): number => {
+    let base = parsePrimary();
+    if (peek() === '^') {
+      pos++;
+      const exp = parseUnary();
+      base = Math.pow(base, exp);
+    }
+    return base;
+  };
+
+  const parsePrimary = (): number => {
+    if (peek() === '(') {
+      pos++;
+      const v = parseExpr();
+      if (peek() === ')') pos++;
+      return v;
+    }
+    const numMatch = s.slice(pos).match(/^(?:\d+(?:\.\d+)?|\.\d+)/);
+    if (numMatch) {
+      pos += numMatch[0].length;
+      return parseFloat(numMatch[0]);
+    }
+    const idMatch = s.slice(pos).match(/^[a-zA-Z]+/);
+    if (idMatch) {
+      const name = idMatch[0].toLowerCase();
+      pos += idMatch[0].length;
+      if (name === 'x') return xVal;
+      if (name === 'pi') return Math.PI;
+      if (name === 'e') return Math.E;
+      if (peek() === '(') {
+        pos++;
+        const arg = parseExpr();
+        if (peek() === ')') pos++;
+        if (name === 'sin') return Math.sin(arg);
+        if (name === 'cos') return Math.cos(arg);
+        if (name === 'tan') return Math.tan(arg);
+        if (name === 'sqrt') return arg < 0 ? NaN : Math.sqrt(arg);
+        if (name === 'abs') return Math.abs(arg);
+        if (name === 'ln' || name === 'log') return arg <= 0 ? NaN : Math.log(arg);
+        if (name === 'exp') return Math.exp(arg);
+      }
+    }
+    return NaN;
+  };
+
+  try {
+    return parseExpr();
+  } catch {
+    return NaN;
+  }
 }
 
 /**
@@ -767,6 +882,116 @@ export function compileTikzToSvg(rawCode: string): TikzCompileResult | null {
         }
       );
 
+      const opacityAttrs = `${
+        st.fillOpacity !== undefined ? `fill-opacity="${st.fillOpacity}"` : ''
+      } ${st.opacity !== undefined ? `opacity="${st.opacity}"` : ''}`.trim();
+
+      // 6.0 Grid: (x1,y1) grid (x2,y2)
+      const gridMatch = rest.match(
+        /^(\(\$[^$]+\$\)|\([^)]+\))\s*grid\s*(?:\[[^\]]*\])?\s*(\(\$[^$]+\$\)|\([^)]+\))$/
+      );
+      if (gridMatch) {
+        const p1 = resolveCoordExpr(gridMatch[1]);
+        const p2 = resolveCoordExpr(gridMatch[2]);
+        if (p1 && p2) {
+          const xMin = Math.ceil(Math.min(p1.x, p2.x));
+          const xMax = Math.floor(Math.max(p1.x, p2.x));
+          const yMin = Math.ceil(Math.min(p1.y, p2.y));
+          const yMax = Math.floor(Math.max(p1.y, p2.y));
+          const gColor = st.stroke === '#0f172a' ? '#e2e8f0' : st.stroke;
+          for (let gx = xMin; gx <= xMax; gx++) {
+            const a = toSvg({ x: gx, y: Math.min(p1.y, p2.y) });
+            const b = toSvg({ x: gx, y: Math.max(p1.y, p2.y) });
+            svgShapes.push(
+              `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${gColor}" stroke-width="0.9" ${opacityAttrs} />`
+            );
+            expandBox(a.x, a.y);
+            expandBox(b.x, b.y);
+          }
+          for (let gy = yMin; gy <= yMax; gy++) {
+            const a = toSvg({ x: Math.min(p1.x, p2.x), y: gy });
+            const b = toSvg({ x: Math.max(p1.x, p2.x), y: gy });
+            svgShapes.push(
+              `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${gColor}" stroke-width="0.9" ${opacityAttrs} />`
+            );
+            expandBox(a.x, a.y);
+            expandBox(b.x, b.y);
+          }
+        }
+        continue;
+      }
+
+      // 6.1 Function Plot: plot (\x, {expr}) OR shaded area `(x1,y1) -- plot (\x, {expr}) -- (x2,y2) -- cycle`
+      const plotMatch = rest.match(
+        /^(?:(\([^)]+\))\s*--\s*)?plot\s*\(\s*\\x\s*,\s*\{([^}]+)\}\s*\)(?:\s*--\s*(\([^)]+\)))?(?:\s*--\s*(cycle))?$/
+      );
+      if (plotMatch) {
+        const prePt = plotMatch[1] ? resolveCoordExpr(plotMatch[1]) : null;
+        const expr = plotMatch[2];
+        const postPt = plotMatch[3] ? resolveCoordExpr(plotMatch[3]) : null;
+        const isClosed = Boolean(plotMatch[4]);
+        const [dMin, dMax] = st.domain || [-3, 3];
+        const samples = st.samples || 56;
+        const pts: Pt[] = [];
+        if (prePt) pts.push(prePt);
+        for (let k = 0; k <= samples; k++) {
+          const xv = dMin + ((dMax - dMin) * k) / samples;
+          const yv = evalTikzMathExpr(expr, xv);
+          if (Number.isFinite(yv) && Math.abs(yv) <= 25) {
+            pts.push({ x: xv, y: yv });
+          }
+        }
+        if (postPt) pts.push(postPt);
+        if (pts.length >= 2) {
+          const svgPts = pts.map(toSvg);
+          for (const sp of svgPts) expandBox(sp.x, sp.y, 6, 6);
+          const dParts = svgPts.map((sp, idx) => `${idx === 0 ? 'M' : 'L'} ${sp.x} ${sp.y}`);
+          if (isClosed) dParts.push('Z');
+          svgShapes.push(
+            `<path d="${dParts.join(' ')}" fill="${st.hasFill ? st.fill : 'none'}" stroke="${
+              st.hasStroke ? st.stroke : 'none'
+            }" stroke-width="${st.strokeWidth}" stroke-linecap="round" stroke-linejoin="round" ${
+              st.dashArray ? `stroke-dasharray="${st.dashArray}"` : ''
+            } ${opacityAttrs} />`
+          );
+        }
+        continue;
+      }
+
+      // 6.2 Circular Sector (Hình quạt tròn): (O) -- (a1:r) arc (a1:a2:r) -- cycle
+      const sectorMatch = rest.match(
+        /^(\([^)]+\))\s*--\s*\(\s*([-\d.]+)\s*:\s*([-\d.]+)\s*\)\s*arc\s*\(\s*([-\d.]+)\s*:\s*([-\d.]+)\s*:\s*([-\d.]+)\s*\)\s*--\s*cycle$/
+      );
+      if (sectorMatch) {
+        const cPt = resolveCoordExpr(sectorMatch[1]);
+        const deg1 = parseFloat(sectorMatch[4]);
+        const deg2 = parseFloat(sectorMatch[5]);
+        const rMath = parseDimToMathUnits(sectorMatch[6]);
+        if (cPt) {
+          const sC = toSvg(cPt);
+          const s1 = toSvg({
+            x: cPt.x + rMath * Math.cos((deg1 * Math.PI) / 180),
+            y: cPt.y + rMath * Math.sin((deg1 * Math.PI) / 180),
+          });
+          const s2 = toSvg({
+            x: cPt.x + rMath * Math.cos((deg2 * Math.PI) / 180),
+            y: cPt.y + rMath * Math.sin((deg2 * Math.PI) / 180),
+          });
+          const rPx = Number((rMath * unitPx).toFixed(2));
+          const deltaDeg = deg2 - deg1;
+          const largeArc = Math.abs(deltaDeg) > 180 ? 1 : 0;
+          const sweep = deltaDeg >= 0 ? 0 : 1;
+          svgShapes.push(
+            `<path d="M ${sC.x} ${sC.y} L ${s1.x} ${s1.y} A ${rPx} ${rPx} 0 ${largeArc} ${sweep} ${s2.x} ${s2.y} Z" fill="${
+              st.hasFill ? st.fill : 'none'
+            }" stroke="${st.hasStroke ? st.stroke : 'none'}" stroke-width="${st.strokeWidth}" ${opacityAttrs} />`
+          );
+          expandBox(sC.x - rPx, sC.y - rPx, 6, 6);
+          expandBox(sC.x + rPx, sC.y + rPx, 6, 6);
+        }
+        continue;
+      }
+
       // 6A. Circle: (Center) circle (radius) or circle[radius=...]
       const circleMatch = rest.match(
         /^(\(\$[^$]+\$\)|\([^)]+\))\s*circle\s*(?:\(([^)]+)\)|\[\s*radius\s*=\s*([^\]]+)\s*\])?$/
@@ -841,7 +1066,48 @@ export function compileTikzToSvg(rawCode: string): TikzCompileResult | null {
         continue;
       }
 
-      // 6D. Arc: (Start) arc (a1:a2:r) OR (Center) ++(a1:r) arc (a1:a2:r)
+      // 6D. Arc (circular OR elliptical for 3D cones/cylinders/spheres):
+      // `(Start) arc (a1:a2:r)` OR `(Start) arc (a1:a2:rx and ry)` OR `(Center) ++(a1:r) arc (a1:a2:r)`
+      const ellArcMatch = rest.match(
+        /^(\(\$[^$]+\$\)|\([^)]+\))\s*arc\s*\(\s*([-\d.]+)\s*:\s*([-\d.]+)\s*:\s*([-\d.]+)(?:cm|pt)?\s+and\s+([-\d.]+)(?:cm|pt)?\s*\)$/i
+      );
+      if (ellArcMatch) {
+        const startMath = resolveCoordExpr(ellArcMatch[1]);
+        const deg1 = parseFloat(ellArcMatch[2]);
+        const deg2 = parseFloat(ellArcMatch[3]);
+        const rxMath = parseDimToMathUnits(ellArcMatch[4]);
+        const ryMath = parseDimToMathUnits(ellArcMatch[5]);
+        if (startMath) {
+          const rad1 = (deg1 * Math.PI) / 180;
+          const rad2 = (deg2 * Math.PI) / 180;
+          const centerMath = {
+            x: startMath.x - rxMath * Math.cos(rad1),
+            y: startMath.y - ryMath * Math.sin(rad1),
+          };
+          const endMath = {
+            x: centerMath.x + rxMath * Math.cos(rad2),
+            y: centerMath.y + ryMath * Math.sin(rad2),
+          };
+          const sStart = toSvg(startMath);
+          const sEnd = toSvg(endMath);
+          const rxPx = Number((rxMath * unitPx).toFixed(2));
+          const ryPx = Number((ryMath * unitPx).toFixed(2));
+          const deltaDeg = deg2 - deg1;
+          const largeArc = Math.abs(deltaDeg) > 180 ? 1 : 0;
+          const sweep = deltaDeg >= 0 ? 0 : 1;
+          svgShapes.push(
+            `<path d="M ${sStart.x} ${sStart.y} A ${rxPx} ${ryPx} 0 ${largeArc} ${sweep} ${sEnd.x} ${sEnd.y}" fill="${
+              st.hasFill ? st.fill : 'none'
+            }" stroke="${st.hasStroke ? st.stroke : 'none'}" stroke-width="${st.strokeWidth}" ${
+              st.dashArray ? `stroke-dasharray="${st.dashArray}"` : ''
+            } ${opacityAttrs} />`
+          );
+          expandBox(sStart.x, sStart.y, 8, ryPx * 0.6);
+          expandBox(sEnd.x, sEnd.y, 8, ryPx * 0.6);
+        }
+        continue;
+      }
+
       const relArcMatch = rest.match(
         /^(\(\$[^$]+\$\)|\([^)]+\))\s*\+\+\s*\(\s*([-\d.]+)\s*:\s*([-\d.]+)(?:cm|pt)?\s*\)\s*arc\s*\(\s*([-\d.]+)\s*:\s*([-\d.]+)\s*:\s*([-\d.]+)(?:cm|pt)?\s*\)$/
       );
@@ -950,7 +1216,7 @@ export function compileTikzToSvg(rawCode: string): TikzCompileResult | null {
             st.hasStroke ? st.stroke : 'none'
           }" stroke-width="${st.strokeWidth}" stroke-linecap="round" stroke-linejoin="round" ${
             st.dashArray ? `stroke-dasharray="${st.dashArray}"` : ''
-          } ${markerStartAttr} ${markerEndAttr} />`
+          } ${opacityAttrs} ${markerStartAttr} ${markerEndAttr} />`
         );
 
         currentSubpath = [];
