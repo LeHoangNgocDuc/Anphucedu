@@ -441,7 +441,7 @@ def generate_tikz_for_geometry_figure(
     # Không chuyển biểu đồ thống kê số liệu (biểu đồ quạt, đoạn thẳng, cột, tranh) sang hình học phẳng
     if re.search(r"biểu\s*đồ\s*(?:đoạn\s*thẳng|hình\s*quạt|cột|tranh|kép)|doanh\s*thu|lượng\s*điện|cơ\s*cấu\s*chi\s*tiêu|xuất\s*khẩu", lower_comb):
         return None
-    if re.search(r"_es2(?:\.\w+)?$", c_nv_name, flags=re.IGNORECASE):
+    if re.search(r"toan7.*_es2(?:\.\w+)?$", c_nv_name, flags=re.IGNORECASE):
         return None
 
     # -------------------------------------------------------------------------
@@ -1109,26 +1109,112 @@ def generate_tikz_for_geometry_figure(
         return "\n".join(lines)
 
     # -------------------------------------------------------------------------
-    # MẪU HÌNH 16 (TOÁN 8): Định lí Thalès (MN // BC) & Hình bình hành / Hình thang
+    # MẪU HÌNH 16 (TOÁN 8): Định lí Thalès, Đường trung bình, Tia phân giác, Hình thang & Đồng dạng
     # -------------------------------------------------------------------------
-    if re.search(r"thal[eè]s|MN\s*\\parallel\s*BC", combined, flags=re.IGNORECASE):
+    # 16A. Hình thang ABCD (AB // CD) có trung điểm M, N của AD, BC và giao điểm I, K với hai đường chéo
+    if re.search(r"hình\s*thang", lower_comb) and re.search(r"AB\s*\\parallel\s*CD|đáy\s*\$?AB", combined):
+        has_mn = bool(re.search(r"trung\s*điểm.*AD.*BC|MN", combined))
+        has_diag = bool(re.search(r"BD.*AC|AC.*BD|đường\s*chéo", combined))
+        lines = [
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (D) at (-2.6, 0);",
+            "  \\coordinate (C) at (2.8, 0);",
+            "  \\coordinate (A) at (-1.1, 2.4);",
+            "  \\coordinate (B) at (1.3, 2.4);",
+            "  \\draw[thick] (A) -- (B) -- (C) -- (D) -- cycle;",
+        ]
+        pts = ["A", "B", "C", "D"]
+        if has_diag:
+            lines.append("  \\draw[thick, dashed, gray] (A) -- (C) (B) -- (D);")
+        if has_mn:
+            lines.extend([
+                "  \\coordinate (M) at ($(A)!0.5!(D)$);",
+                "  \\coordinate (N) at ($(B)!0.5!(C)$);",
+                "  \\draw[thick, blue] (M) -- (N);",
+                "  \\node[left, blue] at (M) {$M$};",
+                "  \\node[right, blue] at (N) {$N$};",
+            ])
+            pts.extend(["M", "N"])
+            if re.search(r"\bI\b.*\bK\b", combined):
+                lines.extend([
+                    "  \\coordinate (I) at ($(B)!0.5!(D)$);",
+                    "  \\coordinate (K) at ($(A)!0.5!(C)$);",
+                    "  \\node[below left, red] at (I) {$I$};",
+                    "  \\node[below right, red] at (K) {$K$};",
+                ])
+                pts.extend(["I", "K"])
+        lines.extend([
+            f"  \\tkzDrawPoints({','.join(pts)})",
+            "  \\node[above left] at (A) {$A$};",
+            "  \\node[above right] at (B) {$B$};",
+            "  \\node[below right] at (C) {$C$};",
+            "  \\node[below left] at (D) {$D$};",
+            "\\end{tikzpicture}",
+        ])
+        return "\n".join(lines)
+
+    # 16B. Đo chiều cao tháp / cột cờ bằng bóng nắng hoặc cọc ngắm (tam giác vuông đồng dạng / Thalès)
+    if re.search(r"tháp\s*truyền\s*hình|cột\s*cờ.*đổ\s*bóng|đổ\s*bóng\s*trên\s*mặt\s*đất", lower_comb):
         return "\n".join([
             "\\begin{tikzpicture}[scale=1.0]",
-            "  \\coordinate (A) at (0.6, 3.2);",
-            "  \\coordinate (B) at (-2.2, 0);",
-            "  \\coordinate (C) at (2.8, 0);",
-            "  \\coordinate (M) at ($(A)!0.48!(B)$);",
-            "  \\coordinate (N) at ($(A)!0.48!(C)$);",
+            "  \\coordinate (A) at (0, 0);",
+            "  \\coordinate (B) at (4.2, 0);",
+            "  \\coordinate (C) at (4.2, 2.9);",
+            "  \\coordinate (D) at (1.8, 0);",
+            "  \\coordinate (E) at (1.8, 1.24);",
             "  \\draw[thick] (A) -- (B) -- (C) -- cycle;",
-            "  \\draw[thick, blue] (M) -- (N);",
-            "  \\tkzDrawPoints(A,B,C,M,N)",
+            "  \\draw[very thick, blue] (D) -- (E);",
+            "  \\tkzMarkRightAngle[size=0.24](A,B,C)",
+            "  \\tkzMarkRightAngle[size=0.2, blue](A,D,E)",
+            "  \\tkzDrawPoints(A,B,C,D,E)",
+            "  \\node[below left] at (A) {$A$};",
+            "  \\node[below right] at (B) {$B$};",
+            "  \\node[above right] at (C) {$C$};",
+            "  \\node[below, blue] at (D) {$D$};",
+            "  \\node[above left, blue] at (E) {$E$};",
+            "\\end{tikzpicture}",
+        ])
+
+    # 16C. Tam giác ABC có đường trung bình / đoạn song song cạnh đáy (M,N / P,Q / D,E) và/hoặc phân giác AK/AD
+    if re.search(
+        r"thal[eè]s|đường\s*trung\s*bình|(?:MN|PQ|DE)\s*\\parallel\s*BC|lần\s*lượt\s*là\s*trung\s*điểm\s*của\s*\$?AB\s*,\s*AC|mảnh\s*vườn\s*hình\s*tam\s*giác|khu\s*công\s*viên.*tam\s*giác",
+        combined,
+        flags=re.IGNORECASE,
+    ):
+        pair_m = re.search(r"\$?([A-Z])\s*,\s*([A-Z])\$?\s*lần\s*lượt\s*là\s*trung\s*điểm", combined)
+        if not pair_m:
+            pair_m = re.search(r"\b(M|P|D)(N|Q|E)\s*\\parallel\s*BC", combined)
+        pL, pR = pair_m.groups() if pair_m else ("M", "N")
+        bis_m = re.search(r"\$?A([A-Z])\$?\s*là\s*(?:tia|đường)\s*phân\s*giác", combined)
+        lines = [
+            "\\begin{tikzpicture}[scale=1.0]",
+            "  \\coordinate (A) at (0.5, 3.2);",
+            "  \\coordinate (B) at (-2.3, 0);",
+            "  \\coordinate (C) at (2.8, 0);",
+            f"  \\coordinate ({pL}) at ($(A)!0.5!(B)$);",
+            f"  \\coordinate ({pR}) at ($(A)!0.5!(C)$);",
+            "  \\draw[thick] (A) -- (B) -- (C) -- cycle;",
+            f"  \\draw[thick, blue] ({pL}) -- ({pR});",
+        ]
+        pts = ["A", "B", "C", pL, pR]
+        if bis_m:
+            foot = bis_m.group(1)
+            lines.extend([
+                f"  \\coordinate ({foot}) at (0.35, 0);",
+                f"  \\draw[thick, dashed, red] (A) -- ({foot});",
+                f"  \\node[below, red] at ({foot}) {{${foot}$}};",
+            ])
+            pts.append(foot)
+        lines.extend([
+            f"  \\tkzDrawPoints({','.join(pts)})",
             "  \\node[above] at (A) {$A$};",
             "  \\node[below left] at (B) {$B$};",
             "  \\node[below right] at (C) {$C$};",
-            "  \\node[left, blue] at (M) {$M$};",
-            "  \\node[right, blue] at (N) {$N$};",
+            f"  \\node[left, blue] at ({pL}) {{${pL}$}};",
+            f"  \\node[right, blue] at ({pR}) {{${pR}$}};",
             "\\end{tikzpicture}",
         ])
+        return "\n".join(lines)
 
     if re.search(r"hình\s*bình\s*hành", lower_comb) and not re.search(r"vectơ|vector", lower_comb):
         return "\n".join([
