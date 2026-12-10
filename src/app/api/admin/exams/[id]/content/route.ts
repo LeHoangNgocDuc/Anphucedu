@@ -61,6 +61,7 @@ function collectAssetIdsFromBlocks(blocks: ContentBlock[], out: Set<string>) {
   for (const b of blocks) {
     if (b.type === 'image' && b.assetId) out.add(b.assetId);
     else if (b.type === 'formula' && b.assetId) out.add(b.assetId);
+    else if (b.type === 'tikz' && b.fallbackAssetId) out.add(b.fallbackAssetId);
     else if (b.type === 'table') {
       for (const r of b.rows) {
         for (const c of r) collectAssetIdsFromBlocks(c.blocks, out);
@@ -438,6 +439,22 @@ export async function PUT(
               role?.label || null,
               blk.assetId,
               blk.alt || null,
+              compOrder++,
+            ],
+          });
+        } else if (blk.type === 'tikz') {
+          compBatch.push({
+            sql: `INSERT INTO question_components
+                  (id, question_id, exam_version_id, component_type, label, latex, asset_id, content_text, order_index)
+                  VALUES (?, ?, ?, 'tikz', ?, ?, ?, ?, ?)`,
+            args: [
+              crypto.randomUUID(),
+              newQId,
+              targetVersionId,
+              role?.label || null,
+              blk.code,
+              blk.fallbackAssetId || null,
+              blk.caption || null,
               compOrder++,
             ],
           });

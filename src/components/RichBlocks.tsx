@@ -14,6 +14,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { compileTikzToSvg } from '@/lib/tikz-to-svg';
 import type { ContentBlock } from '@/lib/types';
 
 function FormulaSpan({
@@ -310,15 +311,140 @@ function ExamFigure({
   );
 }
 
+function TikzFigure({
+  code,
+  caption,
+  fallbackAssetId,
+  onZoom,
+  onEditTikz,
+  onImageLoadError,
+}: {
+  code: string;
+  caption?: string;
+  fallbackAssetId?: string;
+  onZoom: (svgDataUrl: string, alt?: string) => void;
+  onEditTikz?: () => void;
+  onImageLoadError?: (assetId: string) => void;
+}) {
+  const compiled = useMemo(() => compileTikzToSvg(code), [code]);
+
+  if (!compiled && fallbackAssetId) {
+    return (
+      <ExamFigure
+        assetId={fallbackAssetId}
+        alt="Hình vẽ Hình học"
+        caption={caption}
+        onZoom={onZoom}
+        onImageLoadError={onImageLoadError}
+      />
+    );
+  }
+
+  if (!compiled) {
+    return (
+      <div className="my-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1.5">
+        <div className="font-bold flex items-center justify-between gap-2">
+          <span>Mã Hình học LaTeX (TikZ) cần giáo viên kiểm tra cú pháp:</span>
+          {onEditTikz ? (
+            <button
+              type="button"
+              onClick={onEditTikz}
+              className="rounded-lg bg-teal-600 px-2.5 py-1 text-white font-bold cursor-pointer"
+            >
+              Sửa mã hình LaTeX
+            </button>
+          ) : null}
+        </div>
+        <pre className="overflow-x-auto rounded bg-white p-2 font-mono text-[11px] border border-amber-200">
+          {code}
+        </pre>
+      </div>
+    );
+  }
+
+  const svgDataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(compiled.svg)}`;
+  const isUltraWide = compiled.height > 0 && compiled.width / compiled.height > 3.2;
+
+  return (
+    <figure className="my-3 w-full max-w-full rounded-xl border border-slate-200 bg-white p-3 shadow-2xs">
+      <div
+        className={
+          isUltraWide
+            ? 'overflow-x-auto max-w-full pb-1'
+            : 'flex justify-center max-w-full'
+        }
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={svgDataUrl}
+          alt={caption || 'Hình vẽ Hình học LaTeX'}
+          width={compiled.width}
+          height={compiled.height}
+          onClick={(e) => {
+            e.stopPropagation();
+            onZoom(svgDataUrl, caption || 'Hình vẽ Hình học LaTeX');
+          }}
+          className={
+            isUltraWide
+              ? 'block h-auto min-h-[54px] max-h-[260px] w-auto max-w-none object-contain cursor-zoom-in mx-auto'
+              : 'block w-auto h-auto max-w-full max-h-[340px] object-contain cursor-zoom-in mx-auto'
+          }
+        />
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+        {isUltraWide ? (
+          <span className="text-[11px] text-slate-500">
+            ↔ Vuốt ngang trong khung hình hoặc bấm phóng to để xem rõ ký hiệu
+          </span>
+        ) : null}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onZoom(svgDataUrl, caption || 'Hình vẽ Hình học LaTeX');
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-teal-50 hover:text-teal-800 hover:border-teal-300 cursor-pointer"
+        >
+          <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+          Phóng to toàn màn hình
+        </button>
+
+        {onEditTikz ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onEditTikz();
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-3 py-1.5 text-xs font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            Sửa mã hình LaTeX
+          </button>
+        ) : null}
+      </div>
+
+      {caption ? (
+        <figcaption className="mt-1.5 text-xs text-slate-600 text-center">
+          {caption}
+        </figcaption>
+      ) : null}
+    </figure>
+  );
+}
+
 export function RichBlocks({
   blocks,
   className = '',
   onEditFormulaAtIndex,
+  onEditTikzAtIndex,
   onImageLoadError,
 }: {
   blocks: ContentBlock[];
   className?: string;
   onEditFormulaAtIndex?: (blockIndex: number, block: Extract<ContentBlock, { type: 'formula' }>) => void;
+  onEditTikzAtIndex?: (blockIndex: number, block: Extract<ContentBlock, { type: 'tikz' }>) => void;
   onImageLoadError?: (assetId: string) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -401,6 +527,24 @@ export function RichBlocks({
                 hintHeight={blk.height}
                 onZoom={(assetUrl, altText) =>
                   openZoom({ kind: 'image', assetUrl, alt: altText })
+                }
+                onImageLoadError={onImageLoadError}
+              />
+            );
+          }
+
+          if (blk.type === 'tikz') {
+            return (
+              <TikzFigure
+                key={idx}
+                code={blk.code}
+                caption={blk.caption}
+                fallbackAssetId={blk.fallbackAssetId}
+                onZoom={(assetUrl, altText) =>
+                  openZoom({ kind: 'image', assetUrl, alt: altText })
+                }
+                onEditTikz={
+                  onEditTikzAtIndex ? () => onEditTikzAtIndex(idx, blk) : undefined
                 }
                 onImageLoadError={onImageLoadError}
               />

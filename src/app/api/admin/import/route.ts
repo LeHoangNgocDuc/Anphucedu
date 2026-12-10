@@ -229,14 +229,30 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  let relPathsList: string[] = [];
+  const rawRelPaths = form.get('relativePaths');
+  if (rawRelPaths) {
+    try {
+      const parsed = JSON.parse(String(rawRelPaths));
+      if (Array.isArray(parsed)) relPathsList = parsed.map((x) => String(x || ''));
+    } catch {
+      relPathsList = [];
+    }
+  }
+
   // Fast non-destructive classification analysis before saving
   if (mode === 'analyze') {
     const startedAt = performance.now();
+    const relPathHint = form.get('relativePath') ? String(form.get('relativePath')) : undefined;
     const previews = [];
-    for (const file of uploadedFiles) {
+    for (let idx = 0; idx < uploadedFiles.length; idx++) {
+      const file = uploadedFiles[idx];
       const arrayBuf = await file.arrayBuffer();
       const buffer = Buffer.from(arrayBuf);
-      const preview = await analyzeDocxBeforeImport(buffer, file.name);
+      const itemRelPath =
+        relPathsList[idx] ||
+        (uploadedFiles.length === 1 ? relPathHint || file.name : file.name);
+      const preview = await analyzeDocxBeforeImport(buffer, file.name, itemRelPath);
       previews.push(preview);
     }
     metric('exams.analyzed', previews.length, { outcome: 'success' });
@@ -301,8 +317,10 @@ export async function POST(req: NextRequest) {
   }
 
   const outcomes = [];
-  for (const file of uploadedFiles) {
-    const relPath = String(form.get('relativePath') || file.name);
+  for (let idx = 0; idx < uploadedFiles.length; idx++) {
+    const file = uploadedFiles[idx];
+    const relPath =
+      relPathsList[idx] || String(form.get('relativePath') || file.name);
     const arrayBuf = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuf);
 

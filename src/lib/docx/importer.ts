@@ -79,7 +79,8 @@ export interface AnalyzedDocxClassificationPreview {
 
 export async function analyzeDocxBeforeImport(
   buffer: Buffer,
-  filename: string
+  filename: string,
+  relativePath?: string
 ): Promise<AnalyzedDocxClassificationPreview> {
   const baseName = filename.split(/[\\/]/).pop() || filename;
   const contentSha256 = sha256Hex(buffer);
@@ -105,7 +106,12 @@ export async function analyzeDocxBeforeImport(
       : null;
 
   try {
-    const parsed = await parseStandardizedDocx(buffer, baseName, catalog);
+    const parsed = await parseStandardizedDocx(
+      buffer,
+      baseName,
+      catalog,
+      relativePath || filename
+    );
 
     let existingExamVersionNext: AnalyzedDocxClassificationPreview['existingExamVersionNext'] =
       null;
@@ -248,6 +254,12 @@ function remapBlockAssetIds(
       return {
         ...b,
         assetId: assetMap.get(b.assetId) || b.assetId,
+      };
+    }
+    if (b.type === 'tikz' && b.fallbackAssetId) {
+      return {
+        ...b,
+        fallbackAssetId: assetMap.get(b.fallbackAssetId) || b.fallbackAssetId,
       };
     }
     if (b.type === 'table') {
@@ -442,7 +454,12 @@ export async function importSingleDocxInBatch(
     // 2. Structural DOCX parsing with unified curriculum catalog
     await updateJobProgress(jobId, 35, 'Đang đọc cấu trúc đề Word, công thức Toán và hình vẽ...');
     const catalog = await getCurriculumCatalog();
-    const parsed = await parseStandardizedDocx(input.buffer, baseName, catalog);
+    const parsed = await parseStandardizedDocx(
+      input.buffer,
+      baseName,
+      catalog,
+      input.relativePath || input.filename
+    );
 
     const ov = input.classificationOverride;
     const finalSubject = (ov?.subject ?? parsed.subject) || 'Toán';
@@ -876,6 +893,22 @@ export async function importSingleDocxInBatch(
                 rolePrefix?.label || null,
                 blk.assetId,
                 blk.alt || null,
+                compOrder++,
+              ],
+            });
+          } else if (blk.type === 'tikz') {
+            compBatch.push({
+              sql: `INSERT INTO question_components
+                    (id, question_id, exam_version_id, component_type, label, latex, asset_id, content_text, order_index)
+                    VALUES (?, ?, ?, 'tikz', ?, ?, ?, ?, ?)`,
+              args: [
+                crypto.randomUUID(),
+                realQId,
+                examVersionId,
+                rolePrefix?.label || null,
+                blk.code,
+                blk.fallbackAssetId || null,
+                blk.caption || null,
                 compOrder++,
               ],
             });

@@ -3,6 +3,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  Compass,
   CornerDownLeft,
   ImagePlus,
   Loader2,
@@ -18,6 +19,7 @@ import {
   type FormulaContentBlock,
 } from './FormulaEditorModal';
 import { RichBlocks } from './RichBlocks';
+import { TikzEditorModal, type TikzContentBlock } from './TikzEditorModal';
 
 export function BlockListEditor({
   label,
@@ -42,6 +44,12 @@ export function BlockListEditor({
     index: number | null; // null = insert new formula at end (or after selected)
     insertAfterIndex?: number | null;
     block: FormulaContentBlock | null;
+  }>({ open: false, index: null, block: null });
+
+  const [tikzModal, setTikzModal] = useState<{
+    open: boolean;
+    index: number | null;
+    block: TikzContentBlock | null;
   }>({ open: false, index: null, block: null });
 
   const updateBlockAt = (idx: number, nextBlk: ContentBlock) => {
@@ -143,6 +151,21 @@ export function BlockListEditor({
 
           <button
             type="button"
+            onClick={() =>
+              setTikzModal({
+                open: true,
+                index: null,
+                block: null,
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-400 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+          >
+            <Compass className="w-3 h-3" />
+            + Hình LaTeX (TikZ)
+          </button>
+
+          <button
+            type="button"
             disabled={uploadingImg}
             onClick={() => {
               setReplaceImageIdx(null);
@@ -155,7 +178,7 @@ export function BlockListEditor({
             ) : (
               <ImagePlus className="w-3 h-3" />
             )}
-            + Hình vẽ
+            + Ảnh hình vẽ
           </button>
 
           {!compact ? (
@@ -196,6 +219,9 @@ export function BlockListEditor({
             onEditFormulaAtIndex={(bIdx, fBlk) =>
               setFormulaModal({ open: true, index: bIdx, block: fBlk })
             }
+            onEditTikzAtIndex={(bIdx, tBlk) =>
+              setTikzModal({ open: true, index: bIdx, block: tBlk })
+            }
           />
         ) : (
           <span className="text-xs italic text-slate-400">(Chưa có nội dung — bấm + Đoạn chữ hoặc + Công thức)</span>
@@ -214,8 +240,10 @@ export function BlockListEditor({
                 ? 'Chữ'
                 : blk.type === 'formula'
                 ? 'Công thức'
+                : blk.type === 'tikz'
+                ? 'Hình LaTeX'
                 : blk.type === 'image'
-                ? 'Hình vẽ'
+                ? 'Ảnh hình'
                 : blk.type === 'line_break'
                 ? 'Xuống dòng'
                 : 'Bảng'}
@@ -241,6 +269,20 @@ export function BlockListEditor({
                   >
                     <Pencil className="w-3 h-3" />
                     Sửa công thức
+                  </button>
+                </div>
+              ) : blk.type === 'tikz' ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 py-0.5">
+                  <code className="rounded bg-emerald-50 px-2 py-1 text-xs text-emerald-950 truncate max-w-xs">
+                    {blk.code.replace(/\s+/g, ' ').slice(0, 75)}...
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => setTikzModal({ open: true, index: idx, block: blk })}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Sửa mã hình LaTeX
                   </button>
                 </div>
               ) : blk.type === 'image' ? (
@@ -360,6 +402,29 @@ export function BlockListEditor({
             : undefined
         }
         onClose={() => setFormulaModal({ open: false, index: null, block: null })}
+      />
+
+      <TikzEditorModal
+        open={tikzModal.open}
+        initialBlock={tikzModal.block}
+        isCreatingNew={tikzModal.index === null}
+        onSave={(updatedTikz) => {
+          if (tikzModal.index !== null) {
+            updateBlockAt(tikzModal.index, updatedTikz);
+          } else {
+            onChange([...blocks, updatedTikz]);
+          }
+          setTikzModal({ open: false, index: null, block: null });
+        }}
+        onDelete={
+          tikzModal.index !== null
+            ? () => {
+                removeBlockAt(tikzModal.index!);
+                setTikzModal({ open: false, index: null, block: null });
+              }
+            : undefined
+        }
+        onClose={() => setTikzModal({ open: false, index: null, block: null })}
       />
     </div>
   );

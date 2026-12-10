@@ -90,6 +90,12 @@ export type ContentBlock =
       height?: number;
     }
   | {
+      type: 'tikz';
+      code: string;
+      caption?: string;
+      fallbackAssetId?: string;
+    }
+  | {
       type: 'table';
       rows: TableCellData[][];
     }
@@ -156,6 +162,7 @@ export interface ExamSummary {
   periodicTerm: PeriodicTerm | null;
   chapterName: string | null;
   lessonName: string | null;
+  examInstructions?: string | null;
   durationMinutes: number;
   status: ExamStatus;
   deletedAt: string | null;

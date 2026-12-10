@@ -239,6 +239,7 @@ export default function AdminBulkImportPage() {
       for (const item of initialStaged) {
         const fd = new FormData();
         fd.set('mode', 'analyze');
+        fd.set('relativePath', item.relativePath);
         fd.set('file', item.file);
 
         const resp = await fetch('/api/admin/import', {

@@ -193,11 +193,15 @@ function guessMimeType(filename: string): string {
 
 function formulaToComparableText(latex: string): string {
   return latex
+    .replace(/^\$+|\$+$/g, '')
     .replace(/\\text\{([^{}]*)\}/g, '$1')
+    .replace(/\\mathrm\{([^{}]*)\}/g, '$1')
+    .replace(/\\left|\\right/g, '')
     .replace(/\\dfrac\{([^{}]+)\}\{([^{}]+)\}/g, '$1/$2')
     .replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '$1/$2')
-    .replace(/\\,/g, '')
+    .replace(/\\,|\\;|\\!/g, '')
     .replace(/\\cdot/g, '*')
+    .replace(/^\{([^{}]+)\}$/, '$1')
     .trim();
 }
 
@@ -219,6 +223,49 @@ export function blocksToPlainText(blocks: ContentBlock[]): string {
   return parts.join('').replace(/\u00a0/g, ' ');
 }
 
+/**
+ * Parse inline Markdown (**bold**, *italic*) in plain text segments outside LaTeX math
+ * (used extensively in "Toán mã LaTeX" Word files such as folder 26_27_CKI).
+ */
+function splitMarkdownInPlainText(
+  text: string,
+  fmt: {
+    bold?: boolean;
+    italic?: boolean;
+    underline?: boolean;
+    superscript?: boolean;
+    subscript?: boolean;
+  }
+): ContentBlock[] {
+  if (!text.includes('*')) {
+    return text ? [{ type: 'text', text, ...fmt }] : [];
+  }
+  const mdRegex = /(\*\*([^*\n]+?)\*\*|\*([^*\n]+?)\*)/g;
+  const out: ContentBlock[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = mdRegex.exec(text)) !== null) {
+    if (m.index > last) {
+      out.push({ type: 'text', text: text.slice(last, m.index), ...fmt });
+    }
+    if (m[2] !== undefined) {
+      out.push({ type: 'text', text: m[2], ...fmt, bold: true });
+    } else if (m[3] !== undefined) {
+      out.push({ type: 'text', text: m[3], ...fmt, italic: true });
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) {
+    out.push({ type: 'text', text: text.slice(last), ...fmt });
+  }
+  return out;
+}
+
+/**
+ * Splits "Toán mã LaTeX" inline/display formulas ($...$, $$...$$, \(...\), \[...\],
+ * \begin{tikzpicture}...\end{tikzpicture}, \begin{cases}...\end{cases}, \begin{aligned}...\end{aligned})
+ * and Markdown (**bold**, *italic*) into structured ContentBlocks.
+ */
 function splitInlineLatexInText(
   text: string,
   fmt: {
@@ -229,34 +276,51 @@ function splitInlineLatexInText(
     subscript?: boolean;
   }
 ): ContentBlock[] {
-  // Detects explicit $...$ or $$...$$ inline TeX if a Word doc used plain text LaTeX
-  if (!text.includes('$') && !text.includes('\\(')) {
+  if (
+    !text.includes('$') &&
+    !text.includes('\\(') &&
+    !text.includes('\\[') &&
+    !text.includes('\\begin{') &&
+    !text.includes('*')
+  ) {
     return [{ type: 'text', text, ...fmt }];
   }
-  const regex = /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\))/g;
+
+  const regex =
+    /(\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$|\\begin\{(?:cases|aligned)\}[\s\S]+?\\end\{(?:cases|aligned)\})/g;
   const out: ContentBlock[] = [];
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIdx) {
-      out.push({ type: 'text', text: text.slice(lastIdx, match.index), ...fmt });
+      out.push(...splitMarkdownInPlainText(text.slice(lastIdx, match.index), fmt));
     }
     const token = match[0];
-    const isDisplay = token.startsWith('$$');
-    const inner = isDisplay
-      ? token.slice(2, -2).trim()
-      : token.startsWith('\\(')
-      ? token.slice(2, -2).trim()
-      : token.slice(1, -1).trim();
-    if (inner && validateKatexLatex(inner, isDisplay)) {
-      out.push({ type: 'formula', latex: inner, displayMode: isDisplay });
+    if (token.startsWith('\\begin{tikzpicture}')) {
+      out.push({ type: 'tikz', code: token.trim() });
     } else {
-      out.push({ type: 'text', text: token, ...fmt });
+      const isDisplay =
+        token.startsWith('$$') ||
+        token.startsWith('\\[') ||
+        token.startsWith('\\begin{');
+      const inner = token.startsWith('$$') || token.startsWith('\\[') || token.startsWith('\\(')
+        ? token.slice(2, -2).trim()
+        : token.startsWith('$')
+        ? token.slice(1, -1).trim()
+        : token.trim();
+      if (inner && validateKatexLatex(inner, isDisplay)) {
+        out.push({ type: 'formula', latex: inner, displayMode: isDisplay });
+      } else if (inner) {
+        // Fallback: keep formula block with latex so KaTeX throwOnError:false still renders cleanly
+        out.push({ type: 'formula', latex: inner, displayMode: isDisplay });
+      } else {
+        out.push(...splitMarkdownInPlainText(token, fmt));
+      }
     }
     lastIdx = match.index + token.length;
   }
   if (lastIdx < text.length) {
-    out.push({ type: 'text', text: text.slice(lastIdx), ...fmt });
+    out.push(...splitMarkdownInPlainText(text.slice(lastIdx), fmt));
   }
   return out;
 }
@@ -394,7 +458,8 @@ function resolveWordMediaTarget(target: string): string {
 export async function parseStandardizedDocx(
   docxBuffer: Buffer,
   originalFilename: string,
-  catalog?: CurriculumMap
+  catalog?: CurriculumMap,
+  relativePath?: string
 ): Promise<ParsedDocxExam> {
   let zip: JSZip;
   try {
@@ -468,16 +533,24 @@ export async function parseStandardizedDocx(
     return { tempId, width: dims.width, height: dims.height };
   };
 
-  const extractDrawingBlipRelIds = (nodes: XmlOrderedNode[]): string[] => {
+  const extractDrawingInfos = (
+    nodes: XmlOrderedNode[]
+  ): Array<{ relId: string; cNvName?: string; descr?: string }> => {
     const ids: string[] = [];
+    let cNvName: string | undefined;
+    let descr: string | undefined;
     const walk = (arr: XmlOrderedNode[]) => {
       for (const n of arr) {
         for (const [k, v] of Object.entries(n)) {
           if (k === ':@' || k === '#text') continue;
           const lt = localTag(k);
-          // Avoid duplicating drawings inside mc:AlternateContent (only walk mc:Choice, skip mc:Fallback!)
           if (lt === 'Fallback') continue;
-          if (lt === 'blip') {
+          if (lt === 'cNvPr' || lt === 'docPr') {
+            const nm = getAttr(n, 'name');
+            if (nm && !/^Picture\s*\d+$/i.test(nm)) cNvName = nm;
+            const ds = getAttr(n, 'descr');
+            if (ds) descr = ds;
+          } else if (lt === 'blip') {
             const embed = getAttr(n, 'embed') || getAttr(n, 'link');
             if (embed) ids.push(embed);
           } else if (lt === 'imagedata') {
@@ -489,7 +562,7 @@ export async function parseStandardizedDocx(
       }
     };
     walk(nodes);
-    return ids;
+    return ids.map((relId) => ({ relId, cNvName, descr }));
   };
 
   const parseOleEquationNode = async (objChildren: XmlOrderedNode[]): Promise<ContentBlock | null> => {
@@ -632,9 +705,7 @@ export async function parseStandardizedDocx(
             .map((c) => ('#text' in c && c['#text'] !== undefined ? String(c['#text']) : ''))
             .join('');
           if (txt) {
-            for (const blk of splitInlineLatexInText(txt, fmt)) {
-              out.push({ block: blk, color, highlight });
-            }
+            out.push({ block: { type: 'text', text: txt, ...fmt }, color, highlight });
           }
         } else if (lt === 'tab') {
           out.push({ block: { type: 'text', text: '\t' }, color, highlight });
@@ -644,21 +715,20 @@ export async function parseStandardizedDocx(
           const mathBlk = await parseOleEquationNode(arr);
           if (mathBlk) out.push({ block: mathBlk });
         } else if (lt === 'drawing' || lt === 'pict' || lt === 'AlternateContent') {
-          // Check if pict actually contains an OLEObject (handled under object usually, but guard anyway)
-          const relIds = extractDrawingBlipRelIds([ch]);
-          for (const rid of relIds) {
-            const media = await readZipBuffer(rid);
+          const dInfos = extractDrawingInfos([ch]);
+          for (const dInfo of dInfos) {
+            const media = await readZipBuffer(dInfo.relId);
             if (!media) continue;
             const origName = media.entry.target.split('/').pop() || 'figure.png';
             let mime = guessMimeType(origName);
             let buf = media.buf;
-            let finalName = origName;
+            let finalName = dInfo.cNvName || origName;
             if (mime === 'image/x-wmf') {
               const svg = convertWmfToSvg(buf);
               if (svg) {
                 buf = svg;
                 mime = 'image/svg+xml';
-                finalName = origName.replace(/\.wmf$/i, '.svg');
+                finalName = finalName.replace(/\.wmf$/i, '.svg');
               }
             }
             const reg = registerImageAsset({
@@ -667,6 +737,20 @@ export async function parseStandardizedDocx(
               buffer: buf,
               assetType: 'question_image',
             });
+            // If Word picture alt-text carries embedded TikZ geometry code, render as vector TikZ with PNG fallback!
+            if (dInfo.descr && dInfo.descr.includes('\\begin{tikzpicture}')) {
+              const tm = dInfo.descr.match(/\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}/);
+              if (tm) {
+                out.push({
+                  block: {
+                    type: 'tikz',
+                    code: tm[0].trim(),
+                    fallbackAssetId: reg.tempId,
+                  },
+                });
+                continue;
+              }
+            }
             out.push({
               block: {
                 type: 'image',
@@ -746,14 +830,82 @@ export async function parseStandardizedDocx(
     };
 
     await walkInline(pChildren);
-    const blocks = mergeAdjacentTextBlocks(tokens.map((t) => t.block));
+
+    // Coalesce consecutive raw text tokens that share formatting OR bridge an unclosed '$' / '\begin{' across Word rsid runs & <w:br/> line breaks!
+    const coalescedRawTokens: StyledRunToken[] = [];
+    const hasUnclosedDollar = (s: string) => (s.match(/(?<!\\)\$/g) || []).length % 2 === 1;
+    const hasUnclosedEnv = (s: string) => {
+      const begins = (s.match(/\\begin\{[a-zA-Z*]+\}/g) || []).length;
+      const ends = (s.match(/\\end\{[a-zA-Z*]+\}/g) || []).length;
+      return begins > ends;
+    };
+    for (const tok of tokens) {
+      const prev = coalescedRawTokens[coalescedRawTokens.length - 1];
+      if (
+        prev &&
+        prev.block.type === 'text' &&
+        prev.block.text !== '\t' &&
+        tok.block.type === 'line_break' &&
+        (hasUnclosedEnv(prev.block.text) || hasUnclosedDollar(prev.block.text))
+      ) {
+        prev.block = {
+          ...prev.block,
+          text: prev.block.text + '\n',
+        };
+        continue;
+      }
+      if (prev && prev.block.type === 'text' && tok.block.type === 'text' && tok.block.text !== '\t') {
+        const sameStyle =
+          Boolean(prev.block.bold) === Boolean(tok.block.bold) &&
+          Boolean(prev.block.italic) === Boolean(tok.block.italic) &&
+          Boolean(prev.block.underline) === Boolean(tok.block.underline) &&
+          Boolean(prev.block.superscript) === Boolean(tok.block.superscript) &&
+          Boolean(prev.block.subscript) === Boolean(tok.block.subscript) &&
+          prev.color === tok.color &&
+          prev.highlight === tok.highlight;
+        const bridgingLatex =
+          prev.block.text !== '\t' &&
+          (hasUnclosedDollar(prev.block.text) || hasUnclosedEnv(prev.block.text));
+
+        if (sameStyle || bridgingLatex) {
+          prev.block = {
+            ...prev.block,
+            text: prev.block.text + tok.block.text,
+          };
+          continue;
+        }
+      }
+      coalescedRawTokens.push(tok);
+    }
+
+    // Now split inline LaTeX ($...$, $$...$$, \begin{tikzpicture}...), and Markdown (**bold**, *italic*)
+    const finalTokens: StyledRunToken[] = [];
+    for (const tok of coalescedRawTokens) {
+      if (tok.block.type === 'text' && tok.block.text !== '\t') {
+        const { bold, italic, underline, superscript, subscript } = tok.block;
+        const expanded = splitInlineLatexInText(tok.block.text, {
+          ...(bold ? { bold: true } : {}),
+          ...(italic ? { italic: true } : {}),
+          ...(underline ? { underline: true } : {}),
+          ...(superscript ? { superscript: true } : {}),
+          ...(subscript ? { subscript: true } : {}),
+        });
+        for (const eb of expanded) {
+          finalTokens.push({ block: eb, color: tok.color, highlight: tok.highlight });
+        }
+      } else {
+        finalTokens.push(tok);
+      }
+    }
+
+    const blocks = mergeAdjacentTextBlocks(finalTokens.map((t) => t.block));
     const plainText = blocksToPlainText(blocks).trim();
     return {
       kind: 'p',
       numId,
       ilvl,
       pStyle,
-      tokens,
+      tokens: finalTokens,
       blocks,
       plainText,
     };
@@ -836,18 +988,60 @@ export async function parseStandardizedDocx(
     }
   }
 
-  const bodyItems: BodyItem[] = [];
+  const rawBodyItems: BodyItem[] = [];
   for (const bNode of bodyChildren) {
     for (const [k, v] of Object.entries(bNode)) {
       if (k === ':@' || k === '#text') continue;
       const lt = localTag(k);
       const arr = Array.isArray(v) ? (v as XmlOrderedNode[]) : [];
       if (lt === 'p') {
-        bodyItems.push(await parseParagraphNode(arr));
+        rawBodyItems.push(await parseParagraphNode(arr));
       } else if (lt === 'tbl') {
-        bodyItems.push(await parseTableNode(arr));
+        rawBodyItems.push(await parseTableNode(arr));
       }
     }
+  }
+
+  // Coalesce multi-paragraph \begin{tikzpicture} ... \end{tikzpicture} blocks into a single TikZ paragraph item!
+  const bodyItems: BodyItem[] = [];
+  for (let i = 0; i < rawBodyItems.length; i++) {
+    const it = rawBodyItems[i];
+    if (
+      it.kind === 'p' &&
+      it.plainText.includes('\\begin{tikzpicture}') &&
+      !it.plainText.includes('\\end{tikzpicture}')
+    ) {
+      const lines = [it.plainText];
+      let j = i + 1;
+      let closed = false;
+      while (j < rawBodyItems.length && j - i < 120) {
+        const nxt = rawBodyItems[j];
+        if (nxt.kind !== 'p') break;
+        lines.push(nxt.plainText);
+        if (nxt.plainText.includes('\\end{tikzpicture}')) {
+          closed = true;
+          j++;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        const fullTikz = lines.join('\n');
+        const tm = fullTikz.match(/\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}/);
+        if (tm) {
+          const tikzBlk: ContentBlock = { type: 'tikz', code: tm[0].trim() };
+          bodyItems.push({
+            kind: 'p',
+            tokens: [{ block: tikzBlk }],
+            blocks: [tikzBlk],
+            plainText: '',
+          });
+          i = j - 1;
+          continue;
+        }
+      }
+    }
+    bodyItems.push(it);
   }
 
   // =========================================================================
@@ -913,47 +1107,61 @@ export async function parseStandardizedDocx(
     }
   };
 
-  // Inspect top header table if bodyItems[0] is a header metadata table (1-2 rows, 2 cols)
+  // Inspect top header table within the first few bodyItems (even when preceded by a `[MÃ ĐỀ: ...]` metadata paragraph!)
   let startIndex = 0;
-  if (
-    bodyItems.length > 0 &&
-    bodyItems[0].kind === 'tbl' &&
-    bodyItems[0].plainRows.length <= 2 &&
-    bodyItems[0].plainRows[0]?.length === 2
-  ) {
-    const leftTxt = bodyItems[0].plainRows.map((r) => r[0] || '').join('\n').trim();
-    const rightTxt = bodyItems[0].plainRows.map((r) => r[1] || '').join('\n').trim();
-    if (/EDUCATION|TRƯỜNG|PHÒNG\s*GD|SỞ\s*GD|ĐỀ\s*(?:ÔN\s*TẬP|KIỂM\s*TRA|THI)/i.test(leftTxt + ' ' + rightTxt)) {
-      schoolHeader = leftTxt.replace(/\s*\n\s*/g, ' — ').trim();
-      applyMetadataHeuristics(leftTxt + '\n' + rightTxt);
-
-      // Remove assets inside header logo cell so school logo isn't flagged as unassigned figure
-      const headerAssetIds = new Set<string>();
-      for (const row of bodyItems[0].rows) {
-        for (const cell of row) {
-          for (const blk of cell.blocks) {
-            if (blk.type === 'image') headerAssetIds.add(blk.assetId);
-          }
-        }
+  for (let hIdx = 0; hIdx < Math.min(bodyItems.length, 4); hIdx++) {
+    const item = bodyItems[hIdx];
+    if (item.kind === 'p') {
+      const pTxt = item.plainText.trim();
+      if (!pTxt) continue;
+      if (/^\[\s*(?:MÃ\s*ĐỀ|KHỐI|THỜI\s*GIAN|CHỦ\s*ĐỀ)\s*:/i.test(pTxt)) {
+        applyMetadataHeuristics(pTxt);
+        startIndex = hIdx + 1;
+        continue;
       }
-      if (headerAssetIds.size > 0) {
-        for (let i = assets.length - 1; i >= 0; i--) {
-          if (headerAssetIds.has(assets[i].tempId)) {
-            assets.splice(i, 1);
-          }
-        }
-      }
-
-      const cleanedRight = rightTxt
-        .replace(/^\s*ĐÁP\s*ÁN\s+/i, '')
-        .replace(/\(?\s*MÃ\s*ĐỀ\s*[:\-][^)\n]+\)?\.?/gi, '')
-        .replace(/\s*\n\s*/g, ' — ')
-        .trim();
-      if (cleanedRight) {
-        title = cleanedRight;
-      }
-      startIndex = 1;
+      break;
     }
+    if (
+      item.kind === 'tbl' &&
+      item.plainRows.length <= 2 &&
+      item.plainRows[0]?.length === 2
+    ) {
+      const leftTxt = item.plainRows.map((r) => r[0] || '').join('\n').trim();
+      const rightTxt = item.plainRows.map((r) => r[1] || '').join('\n').trim();
+      if (/EDUCATION|TRƯỜNG|PHÒNG\s*GD|SỞ\s*GD|ĐỀ\s*(?:ÔN\s*TẬP|KIỂM\s*TRA|THI)/i.test(leftTxt + ' ' + rightTxt)) {
+        schoolHeader = leftTxt.replace(/\s*\n\s*/g, ' — ').trim();
+        applyMetadataHeuristics(leftTxt + '\n' + rightTxt);
+
+        // Remove assets inside header logo cell so school logo isn't flagged as unassigned figure
+        const headerAssetIds = new Set<string>();
+        for (const row of item.rows) {
+          for (const cell of row) {
+            for (const blk of cell.blocks) {
+              if (blk.type === 'image') headerAssetIds.add(blk.assetId);
+            }
+          }
+        }
+        if (headerAssetIds.size > 0) {
+          for (let i = assets.length - 1; i >= 0; i--) {
+            if (headerAssetIds.has(assets[i].tempId)) {
+              assets.splice(i, 1);
+            }
+          }
+        }
+
+        const cleanedRight = rightTxt
+          .replace(/^\s*ĐÁP\s*ÁN\s+/i, '')
+          .replace(/\(?\s*MÃ\s*ĐỀ\s*[:\-][^)\n]+\)?\.?/gi, '')
+          .replace(/\s*\n\s*/g, ' — ')
+          .trim();
+        if (cleanedRight) {
+          title = cleanedRight;
+        }
+        startIndex = hIdx + 1;
+      }
+      break;
+    }
+    break;
   }
 
   const sections: ExtractedSection[] = [];
@@ -1169,16 +1377,28 @@ export async function parseStandardizedDocx(
     const segments: Seg[] = [];
     let currentSeg: Seg | null = null;
 
+    let prevWasNonText = false;
     for (const tok of p.tokens) {
       const blk = tok.block;
       if (blk.type === 'text') {
-        const markerRe = /(?:^|\t|\s{2,})([A-D])\s*\.\s*/g;
+        // Allow single leading space right after a formula block (e.g. "A. $0$ B. $1$") as well as start/tab/2+ spaces
+        const markerRe = prevWasNonText
+          ? /(?:^|\t|\s+)([A-D])\s*\.\s*/g
+          : /(?:^|\t|\s{2,})([A-D])\s*\.\s*/g;
         let lastIdx = 0;
         let m: RegExpExecArray | null;
         let matchedAny = false;
         while ((m = markerRe.exec(blk.text)) !== null) {
-          // Ensure we only match A, B, C, D in ascending order or starting at index 0
           const letter = m[1] as 'A' | 'B' | 'C' | 'D';
+          // If relying on single-space after formula, enforce ascending option order (A -> B -> C -> D)
+          if (
+            prevWasNonText &&
+            m.index === 0 &&
+            segments.length > 0 &&
+            letter.charCodeAt(0) <= segments[segments.length - 1].label.charCodeAt(0)
+          ) {
+            continue;
+          }
           if (m.index > lastIdx && currentSeg) {
             currentSeg.blocks.push({
               ...blk,
@@ -1206,8 +1426,12 @@ export async function parseStandardizedDocx(
             text: blk.text.slice(lastIdx),
           });
         }
-      } else if (currentSeg) {
-        currentSeg.blocks.push(blk);
+        prevWasNonText = false;
+      } else {
+        if (currentSeg) {
+          currentSeg.blocks.push(blk);
+        }
+        prevWasNonText = true;
       }
     }
 
@@ -1345,7 +1569,7 @@ export async function parseStandardizedDocx(
     // Paragraph item
     const p = item;
     const plain = p.plainText;
-    const hasImages = p.blocks.some((b) => b.type === 'image');
+    const hasImages = p.blocks.some((b) => b.type === 'image' || b.type === 'tikz');
 
     if (!plain && !hasImages) continue;
 
@@ -1417,7 +1641,7 @@ export async function parseStandardizedDocx(
       inSolution = false;
       continue;
     }
-    if (/^LỜI\s*GIẢI\s*CHI\s*TIẾT$/i.test(plain)) {
+    if (/^(?:LỜI\s*GIẢI|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM))\s*CHI\s*TIẾT(?:\s*[:.])?$/i.test(plain)) {
       inAnswerTableZone = false;
       inSolution = false;
       continue;
@@ -1565,6 +1789,41 @@ export async function parseStandardizedDocx(
 
     // Also handle inline `Đáp án: A` or `Đáp số: 9` lines
     if (currentQuestion && inSolution) {
+      // Auto-recover question chart/figure placed right after "Lời giải" (e.g. es2.png in 26_27_CKI where stem says "dưới đây" / "như hình vẽ" and image name does NOT end in _da)
+      const isPureFigurePara =
+        !plain &&
+        p.blocks.length > 0 &&
+        p.blocks.every((b) => b.type === 'image' || b.type === 'tikz');
+      if (isPureFigurePara && currentQuestion.answerKey.rubricBlocks.length === 0) {
+        const stemHasFigure = currentQuestion.stemBlocks.some(
+          (b) => b.type === 'image' || b.type === 'tikz'
+        );
+        const stemTxt = blocksToPlainText(currentQuestion.stemBlocks);
+        const stemMentionsBelowOrFig =
+          /dưới\s*đây|như\s*hình\s*vẽ|ở\s*hình\s*bên|hình\s*vẽ\s*(?:bên|sau|dưới)/i.test(stemTxt);
+        const firstAsset =
+          p.blocks[0].type === 'image'
+            ? assets.find((x) => x.tempId === (p.blocks[0] as Extract<ContentBlock, { type: 'image' }>).assetId)
+            : null;
+        const explicitlySolutionFigure = Boolean(
+          firstAsset && /_da(?:\.\w+)?$/i.test(firstAsset.originalName)
+        );
+
+        if (!stemHasFigure && stemMentionsBelowOrFig && !explicitlySolutionFigure) {
+          for (const b of p.blocks) {
+            if (b.type === 'image') {
+              const a = assets.find((x) => x.tempId === b.assetId);
+              if (a) {
+                a.assetType = 'question_image';
+                a.linkedQuestionTempId = currentQuestion.tempId;
+              }
+            }
+          }
+          currentQuestion.stemBlocks.push({ type: 'line_break' }, ...p.blocks);
+          continue;
+        }
+      }
+
       // Mark any images in solution as rubric_image so they don't show as unassigned
       for (const b of p.blocks) {
         if (b.type === 'image') {
@@ -1874,9 +2133,11 @@ export async function parseStandardizedDocx(
 
     // Check missing referenced figure ("như hình vẽ", "ở hình bên", "hình vẽ bên")
     const combinedText = blocksToPlainText(allQBlocks);
-    const hasOwnImage = allQBlocks.some((b) => b.type === 'image');
+    const hasOwnImage = allQBlocks.some((b) => b.type === 'image' || b.type === 'tikz');
     const grp = q.groupTempId ? groups.find((g) => g.tempId === q.groupTempId) : null;
-    const hasGroupImage = grp ? grp.promptBlocks.some((b) => b.type === 'image') : false;
+    const hasGroupImage = grp
+      ? grp.promptBlocks.some((b) => b.type === 'image' || b.type === 'tikz')
+      : false;
 
     if (
       /như\s*hình\s*vẽ|ở\s*hình\s*bên|hình\s*vẽ\s*(?:bên|sau|dưới)|hình\s*minh\s*họa\s*bên/i.test(
@@ -1905,19 +2166,9 @@ export async function parseStandardizedDocx(
     );
   }
 
-  if (!examCode) {
-    examCode =
-      baseFilenameCode
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/đ/gi, 'd')
-        .replace(/[^a-zA-Z0-9_-]+/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .slice(0, 48) || `DE_TOAN_${Date.now()}`;
-  }
-
   const detectedCls = detectExamClassification({
     filename: originalFilename,
+    relativePath,
     headerAndTitleText: `${schoolHeader}\n${title}\n${collectedHeaderLines.join('\n')}`,
     catalog,
   });
@@ -1927,6 +2178,23 @@ export async function parseStandardizedDocx(
   const periodicTerm = detectedCls.periodicTerm;
   const chapterName = detectedCls.chapterName;
   const lessonName = detectedCls.lessonName;
+
+  if (!examCode) {
+    let rawSlug =
+      baseFilenameCode
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || `DE_TOAN_${Date.now()}`;
+    // Prevent cross-grade collisions on generic filenames like "De_Phat_Trien_04_Dap_an.docx"
+    const alreadyHasGradeInSlug = /^(?:[DSHT]|TOAN)?_?(?:1[0-2]|[6-9])(?:C\d|_)/i.test(rawSlug);
+    if (!alreadyHasGradeInSlug && finalGrade) {
+      const termPart = periodicTerm ? `_${periodicTerm}` : '';
+      rawSlug = `TOAN${finalGrade}${termPart}_${rawSlug}`;
+    }
+    examCode = rawSlug.toUpperCase().slice(0, 56);
+  }
 
   if (contentCategory === 'periodic' && periodicTerm) {
     semester = PERIODIC_TERM_LABELS[periodicTerm];
@@ -1951,12 +2219,14 @@ export async function parseStandardizedDocx(
     questions.reduce((acc, q) => acc + (Number.isFinite(q.points) ? q.points : 0), 0).toFixed(2)
   );
 
-  // Count formulas, figures, tables, answer keys, rubrics across the exam
+  // Count formulas, figures (including LaTeX TikZ figures), tables, answer keys, rubrics across the exam
   let formulaCount = 0;
   let tableCount = 0;
+  let tikzFigureCount = 0;
   const countBlocksStats = (blks: ContentBlock[]) => {
     for (const b of blks) {
       if (b.type === 'formula') formulaCount++;
+      else if (b.type === 'tikz') tikzFigureCount++;
       else if (b.type === 'table') {
         tableCount++;
         for (const row of b.rows) {
@@ -1984,12 +2254,13 @@ export async function parseStandardizedDocx(
       answeredQuestionCount++;
     }
   }
-  const figureCount = assets.filter(
+  const rasterFigureCount = assets.filter(
     (a) =>
       a.assetType === 'question_image' ||
       a.assetType === 'rubric_image' ||
       a.assetType === 'unassigned_image'
   ).length;
+  const figureCount = rasterFigureCount + tikzFigureCount;
 
   return {
     examCode,

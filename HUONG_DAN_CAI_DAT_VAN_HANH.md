@@ -6,8 +6,8 @@ Tài liệu này hướng dẫn chi tiết bằng tiếng Việt dễ hiểu đ�
 
 ## 1. Cấu trúc thư mục quan trọng trong dự án
 
-- `src/`: Toàn bộ mã nguồn Website Ngân hàng đề (Next.js App Router, bộ đọc DOCX/MathType/OMML, bộ nhận diện phân loại tự động, trình sửa đề/công thức, API chấm bài và giao diện thích ứng điện thoại/máy tính).
-- `1. De/` và `2. De chuan hoa/`: Thư mục chứa đề Word gốc của giáo viên và đề đã chuẩn hóa (`chuan_hoa_va_nap.cmd` / `tools/chuan_hoa_de.py`).
+- `src/`: Toàn bộ mã nguồn Website Ngân hàng đề (Next.js App Router, bộ đọc DOCX/MathType/OMML/Toán mã LaTeX `$...$` & Hình học LaTeX TikZ SVG, bộ nhận diện phân loại tự động, trình sửa đề/công thức/hình TikZ, API chấm bài và giao diện thích ứng điện thoại/máy tính).
+- `1. De/` và `2. De chuan hoa/`: Thư mục chứa đề Word gốc của giáo viên và đề đã chuẩn hóa sang **Toán mã LaTeX + Hình học TikZ** (`chuan_hoa_va_nap.cmd` / `tools/chuan_hoa_de.py`).
 - `NGAN_HANG_DE/`
   - `CHO_NHAP/`: Thầy/cô thả các file đề Word `.docx` mới hoặc bản cập nhật vào đây. Hệ thống **chỉ đọc bản sao, không bao giờ xóa hay di chuyển file gốc**.
   - `DA_NHAP/`: Nơi lưu bản sao dự phòng và báo cáo JSON của các đề đã nạp thành công.
@@ -80,6 +80,13 @@ Từ danh sách đề (`/admin`), bấm nút **Sửa đề** ở đề bất k�
    - **Cách 1 — Nhập / Sửa bằng trình công thức LaTeX & Bảng ký hiệu nhanh:** Bấm chèn nhanh phân số `a/b`, căn bậc hai `√x`, căn bậc n, số mũ `xⁿ`, chỉ số dưới `xₙ`, góc `∠ABC`, độ `90°`, song song `∥`, vuông góc `⊥`, tam giác `△`, hệ phương trình... và xem ngay kết quả trực tiếp trên cả khung **Máy tính** lẫn khung **Điện thoại (320px)**.
    - **Cách 2 — Thay bằng ảnh công thức mới:** Nếu công thức gốc là ảnh trích từ MathType hoặc công thức phức tạp, thầy chọn tải tệp ảnh công thức mới (`PNG, JPG, SVG`), xem trước rồi bấm **Xác nhận công thức**.
    - Có thể **Xóa công thức** hoặc bấm **Hủy sửa** để quay về nội dung cũ.
+
+### 3.3b. Chuẩn hóa đề Toán mã LaTeX & Hình học TikZ (`tools/chuan_hoa_de.py`)
+
+- Khi chạy `python tools/chuan_hoa_de.py --force` (hoặc `chuan_hoa_va_nap.cmd`), hệ thống quét toàn bộ file `.docx` trong `1. De/` (kể cả các thư mục con như `26_27_CKI/`) và xuất bản chuẩn hóa sang `2. De chuan hoa/` mà **giữ nguyên 100% file gốc**:
+  1. **Công thức Toán sang LaTeX:** Tự động giải mã công thức MathType (OLE/WMF `TeX Input Language`) và Word Equation (`OMML`) sang mã LaTeX `$...$` / `$$...$$`, đồng thời nhận diện nguyên vẹn các đề đã gõ sẵn mã LaTeX (`$...$`, `\begin{cases}`, `**in đậm**`, `HƯỚNG DẪN GIẢI CHI TIẾT`).
+  2. **Hình học phẳng sang mã LaTeX TikZ:** Tự động chuyển các hình vẽ hình học phẳng (hai đường thẳng song song bị cắt bởi cát tuyến, tam giác cân/vuông, đường phân giác/trung trực/đường cao, tia số, sơ đồ Venn) sang khối mã `\begin{tikzpicture} ... \end{tikzpicture}` ngay trong file Word chuẩn hóa, đồng thời dọn sạch các tệp `.wmf`/`.bin` rác giúp dung lượng file giảm từ ~1 MB xuống chỉ còn ~20–130 KB. Các biểu đồ thống kê số liệu (biểu đồ quạt, cột, đoạn thẳng) và tranh minh họa thực tế vẫn được giữ nguyên ảnh gốc sắc nét.
+  3. **Hiển thị & Chỉnh sửa Hình LaTeX TikZ trên Web:** Khi nạp lên Ngân hàng đề, website tự động biên dịch mã `\begin{tikzpicture}` thành hình **Vector SVG** sắc nét trên mọi kích thước màn hình điện thoại và máy tính (hỗ trợ bấm phóng to toàn màn hình). Trong trang **Sửa đề**, giáo viên có thể bấm **`Sửa mã hình LaTeX`** ngay dưới hình hoặc bấm **`+ Hình LaTeX (TikZ)`** để chỉnh sửa tọa độ, điểm, góc, nhãn và xem trước trực tiếp.
 
 ### 3.4. Kiểm tra hình vẽ & Công khai đề
 

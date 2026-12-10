@@ -397,12 +397,15 @@ const ROMAN_TO_INT: Record<string, number> = {
  */
 export function detectExamClassification(params: {
   filename: string;
+  relativePath?: string;
   headerAndTitleText: string;
   catalog?: CurriculumMap;
 }): ExamClassification {
   const catalog = params.catalog || DEFAULT_CURRICULUM_CATALOG;
-  const stem = params.filename.replace(/\.docx$/i, '');
-  const combined = `${stem}\n${params.headerAndTitleText}`;
+  const stem = (params.filename.split(/[\\/]/).pop() || params.filename).replace(/\.docx$/i, '');
+  const relContext = (params.relativePath || '').replace(/\.docx$/i, '');
+  const docCombined = `${stem}\n${params.headerAndTitleText}`;
+  const fullCombined = `${relContext}\n${docCombined}`;
 
   let grade = '';
   let contentCategory: ContentCategory = 'unclassified';
@@ -410,12 +413,14 @@ export function detectExamClassification(params: {
   let chapterName: string | null = null;
   let lessonName: string | null = null;
 
-  // 1. Detect Grade from explicit tag, filename code (e.g. D6C1B1, H9C4B1, Toan_7), or text ("TOÁN 6", "KHỐI 8", "LỚP 9")
-  const explicitGradeTag = combined.match(/\[\s*KHỐI\s*:\s*(1[0-2]|[6-9])\s*\]/i);
+  // 1. Detect Grade:
+  // Priority: Explicit [KHỐI: X] -> structured filename code (D6C1B1) -> explicit TOÁN/KHỐI/LỚP inside document header -> folder path fallback (e.g. "4. Toan 9")
+  const explicitGradeTag = docCombined.match(/\[\s*KHỐI\s*:\s*(1[0-2]|[6-9])\s*\]/i);
   const fileCodeMatch = stem.match(
     /^(?:[ĐDSHT]|TOAN|DE)?[_\-\s]*(1[0-2]|[6-9])[_\-\s]*C(\d{1,2})[_\-\s]*(?:B(\d{1,2})|(LTC|OTC|ONTAP))?\b/i
   );
-  const textGradeMatch = combined.match(/\b(?:TOÁN|KHỐI|LỚP)\s*(1[0-2]|[6-9])\b/i);
+  const textGradeMatch = docCombined.match(/\b(?:TOÁN|KHỐI|LỚP)\s*(1[0-2]|[6-9])\b/i);
+  const folderGradeMatch = relContext.match(/\b(?:TOÁN|TOAN|KHỐI|KHOI|LỚP|LOP)[_\-\s]*(1[0-2]|[6-9])\b/i);
 
   if (explicitGradeTag) {
     grade = explicitGradeTag[1];
@@ -423,31 +428,38 @@ export function detectExamClassification(params: {
     grade = fileCodeMatch[1];
   } else if (textGradeMatch) {
     grade = textGradeMatch[1];
+  } else if (folderGradeMatch) {
+    grade = folderGradeMatch[1];
   }
 
-  // 2. Check Periodic Exam (GKI, CKI, GKII, CKII) FIRST — never turn periodic exams into chapter reviews!
+  // 2. Check Periodic Exam (GKI, CKI, GKII, CKII) — also recognizes folder names like "26_27_CKI", "25_26_GKI"
   if (
-    /\bGK\s*II\b|\bGK\s*2\b|GIỮA\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:II|2)\b/i.test(combined)
+    /(?:^|[\s_\-/\\])GK\s*II(?:$|[\s_\-/\\])|(?:^|[\s_\-/\\])GK\s*2(?:$|[\s_\-/\\])|GIỮA\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:II|2)\b/i.test(
+      fullCombined
+    )
   ) {
     contentCategory = 'periodic';
     periodicTerm = 'GKII';
   } else if (
-    /\bCK\s*II\b|\bCK\s*2\b|CUỐI\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:II|2)\b|HỌC\s*K[ÌỲ]\s*(?:II|2)\b/i.test(
-      combined
-    ) &&
-    /KIỂM\s*TRA|ĐỀ\s*THI|ĐỀ\s*ÔN\s*TẬP\s*KIỂM\s*TRA|ĐỊNH\s*K[ÌỲ]|CUỐI\s*(?:HỌC\s*)?K[ÌỲ]/i.test(
-      combined
-    )
+    /(?:^|[\s_\-/\\])CK\s*II(?:$|[\s_\-/\\])|(?:^|[\s_\-/\\])CK\s*2(?:$|[\s_\-/\\])|CUỐI\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:II|2)\b/i.test(
+      fullCombined
+    ) ||
+    (/HỌC\s*K[ÌỲ]\s*(?:II|2)\b/i.test(fullCombined) &&
+      /KIỂM\s*TRA|ĐỀ\s*THI|ĐỀ\s*ÔN\s*TẬP\s*KIỂM\s*TRA|ĐỊNH\s*K[ÌỲ]/i.test(fullCombined))
   ) {
     contentCategory = 'periodic';
     periodicTerm = 'CKII';
   } else if (
-    /\bGK\s*I\b|\bGK\s*1\b|GIỮA\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:I|1)\b/i.test(combined)
+    /(?:^|[\s_\-/\\])GK\s*I(?:$|[\s_\-/\\])|(?:^|[\s_\-/\\])GK\s*1(?:$|[\s_\-/\\])|GIỮA\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:I|1)\b/i.test(
+      fullCombined
+    )
   ) {
     contentCategory = 'periodic';
     periodicTerm = 'GKI';
   } else if (
-    /\bCK\s*I\b|\bCK\s*1\b|CUỐI\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:I|1)\b/i.test(combined)
+    /(?:^|[\s_\-/\\])CK\s*I(?:$|[\s_\-/\\])|(?:^|[\s_\-/\\])CK\s*1(?:$|[\s_\-/\\])|CUỐI\s*(?:HỌC\s*)?K[ÌỲ]\s*(?:I|1)\b/i.test(
+      fullCombined
+    )
   ) {
     contentCategory = 'periodic';
     periodicTerm = 'CKI';
@@ -492,7 +504,7 @@ export function detectExamClassification(params: {
 
   // 3B. Match from explicit tags [CHƯƠNG: ...] [BÀI: ...] or text "Chương I...", "CHUYÊN ĐỀ: <tên bài>"
   if (!chapterName && gradeChapters.length > 0) {
-    const chapTextMatch = combined.match(
+    const chapTextMatch = docCombined.match(
       /\bCHƯƠNG\s*(I{1,3}V?|VI{0,3}|IX|X|\d{1,2})\b/i
     );
     if (chapTextMatch) {
@@ -530,7 +542,7 @@ export function detectExamClassification(params: {
   }
 
   // Also check explicit "CHUYÊN ĐỀ" / "ÔN TẬP" / "BÀI TẬP" marker if chapter matched
-  if (!chapterName && /\b(?:CHUYÊN\s*ĐỀ|PHIẾU\s*HỌC\s*TẬP|BÀI\s*TẬP)\b/i.test(combined)) {
+  if (!chapterName && /\b(?:CHUYÊN\s*ĐỀ|PHIẾU\s*HỌC\s*TẬP|BÀI\s*TẬP)\b/i.test(docCombined)) {
     // Recognizes it's regular practice, but leaves chapterName/lessonName null for teacher to pick from catalog rather than guessing!
     contentCategory = 'regular';
   }

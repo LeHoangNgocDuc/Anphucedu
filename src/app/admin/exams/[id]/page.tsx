@@ -33,6 +33,7 @@ import {
   type EditableAdminQuestion,
 } from '@/components/QuestionEditorModal';
 import { BrokenImageAlertBanner, RichBlocks } from '@/components/RichBlocks';
+import { TikzEditorModal, type TikzContentBlock } from '@/components/TikzEditorModal';
 import {
   PERIODIC_TERM_LABELS,
   type ContentBlock,
@@ -172,6 +173,12 @@ export default function AdminExamPreviewPage() {
     open: boolean;
     block: FormulaContentBlock | null;
     applyUpdate: ((next: FormulaContentBlock | null) => void) | null;
+  }>({ open: false, block: null, applyUpdate: null });
+
+  const [quickTikzEdit, setQuickTikzEdit] = useState<{
+    open: boolean;
+    block: TikzContentBlock | null;
+    applyUpdate: ((next: TikzContentBlock | null) => void) | null;
   }>({ open: false, block: null, applyUpdate: null });
 
   const [newCatalogModal, setNewCatalogModal] = useState<{
@@ -1519,6 +1526,24 @@ export default function AdminExamPreviewPage() {
                                   onImageLoadError={(aid) =>
                                     setClientBrokenAssetIds((prev) => ({ ...prev, [aid]: true }))
                                   }
+                                  onEditTikzAtIndex={(bIdx, tBlk) =>
+                                    setQuickTikzEdit({
+                                      open: true,
+                                      block: tBlk,
+                                      applyUpdate: (nextBlk) => {
+                                        setQuestions((prev) =>
+                                          prev.map((item) => {
+                                            if (item.id !== q.id) return item;
+                                            const copy = [...item.stemBlocks];
+                                            if (nextBlk) copy[bIdx] = nextBlk;
+                                            else copy.splice(bIdx, 1);
+                                            return { ...item, stemBlocks: copy, needsReview: false };
+                                          })
+                                        );
+                                        setHasUnsavedContent(true);
+                                      },
+                                    })
+                                  }
                                   onEditFormulaAtIndex={(bIdx, fBlk) =>
                                     setQuickFormulaEdit({
                                       open: true,
@@ -1758,6 +1783,32 @@ export default function AdminExamPreviewPage() {
                                             [aid]: true,
                                           }))
                                         }
+                                        onEditTikzAtIndex={(bIdx, tBlk) =>
+                                          setQuickTikzEdit({
+                                            open: true,
+                                            block: tBlk,
+                                            applyUpdate: (nextBlk) => {
+                                              setQuestions((prev) =>
+                                                prev.map((item) => {
+                                                  if (item.id !== q.id) return item;
+                                                  const copy = [
+                                                    ...(item.answerKey.rubricBlocks || []),
+                                                  ];
+                                                  if (nextBlk) copy[bIdx] = nextBlk;
+                                                  else copy.splice(bIdx, 1);
+                                                  return {
+                                                    ...item,
+                                                    answerKey: {
+                                                      ...item.answerKey,
+                                                      rubricBlocks: copy,
+                                                    },
+                                                  };
+                                                })
+                                              );
+                                              setHasUnsavedContent(true);
+                                            },
+                                          })
+                                        }
                                         onEditFormulaAtIndex={(bIdx, fBlk) =>
                                           setQuickFormulaEdit({
                                             open: true,
@@ -1846,6 +1897,21 @@ export default function AdminExamPreviewPage() {
           setQuickFormulaEdit({ open: false, block: null, applyUpdate: null });
         }}
         onClose={() => setQuickFormulaEdit({ open: false, block: null, applyUpdate: null })}
+      />
+
+      {/* Quick Inline TikZ Geometry Editor Modal */}
+      <TikzEditorModal
+        open={quickTikzEdit.open}
+        initialBlock={quickTikzEdit.block}
+        onSave={(updatedBlk) => {
+          quickTikzEdit.applyUpdate?.(updatedBlk);
+          setQuickTikzEdit({ open: false, block: null, applyUpdate: null });
+        }}
+        onDelete={() => {
+          quickTikzEdit.applyUpdate?.(null);
+          setQuickTikzEdit({ open: false, block: null, applyUpdate: null });
+        }}
+        onClose={() => setQuickTikzEdit({ open: false, block: null, applyUpdate: null })}
       />
 
       {/* Shared Group Stem Editor Modal */}
