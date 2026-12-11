@@ -29,6 +29,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -39,6 +40,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent
 DEFAULT_SRC_DIR = PROJECT_ROOT / "1. De"
 DEFAULT_DST_DIR = PROJECT_ROOT / "2. De chuan hoa"
+DEFAULT_ARCHIVE_DIR = PROJECT_ROOT / "3. Da chuan hoa"
 STATE_FILE = SCRIPT_DIR / ".chuan_hoa_state.json"
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -1971,12 +1973,43 @@ def save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def move_file_to_archive(src_path: Path, archive_target: Path) -> None:
+    archive_target.parent.mkdir(parents=True, exist_ok=True)
+    if archive_target.exists():
+        archive_target.unlink()
+    shutil.move(str(src_path), str(archive_target))
+
+
+def cleanup_empty_subfolders(root_dir: Path) -> None:
+    """Xóa các thư mục con rỗng còn lại bên trong root_dir (giữ nguyên bản thân root_dir)."""
+    for dirpath, _, _ in os.walk(root_dir, topdown=False):
+        p = Path(dirpath)
+        if p.resolve() == root_dir.resolve():
+            continue
+        try:
+            if not any(p.iterdir()):
+                p.rmdir()
+        except OSError:
+            pass
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Chuẩn hóa các file đề Word (.docx) sang dạng Toán mã LaTeX & Hình học TikZ ('1. De' -> '2. De chuan hoa')"
+        description="Chuẩn hóa các file đề Word (.docx) sang dạng Toán mã LaTeX & Hình học TikZ ('1. De' -> '2. De chuan hoa') rồi chuyển file nguồn vào '3. Da chuan hoa'"
     )
     parser.add_argument("--src", type=str, default=str(DEFAULT_SRC_DIR), help="Thư mục đề gốc (mặc định: 1. De)")
     parser.add_argument("--dst", type=str, default=str(DEFAULT_DST_DIR), help="Thư mục đầu ra (mặc định: 2. De chuan hoa)")
+    parser.add_argument(
+        "--archive-dir",
+        type=str,
+        default=str(DEFAULT_ARCHIVE_DIR),
+        help="Thư mục lưu chuyển toàn bộ file & thư mục con sau khi chuẩn hóa xong (mặc định: 3. Da chuan hoa)",
+    )
+    parser.add_argument(
+        "--no-move-source",
+        action="store_true",
+        help="Giữ nguyên file nguồn trong thư mục gốc, không di chuyển sang '3. Da chuan hoa'",
+    )
     parser.add_argument("--force", action="store_true", help="Chuẩn hóa lại toàn bộ kể cả file đã xử lý trước đó")
     parser.add_argument(
         "--drive-webhook",
@@ -1988,8 +2021,19 @@ def main() -> int:
 
     src_dir = Path(args.src).resolve()
     dst_dir = Path(args.dst).resolve()
+    archive_dir = Path(args.archive_dir).resolve()
+    move_source = not args.no_move_source and src_dir != archive_dir
     src_dir.mkdir(parents=True, exist_ok=True)
     dst_dir.mkdir(parents=True, exist_ok=True)
+    if move_source:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+
+    # Nếu --src là một thư mục con bên trong '1. De', giữ nguyên đường dẫn tương đối tính từ '1. De' khi di chuyển vào '3. Da chuan hoa'
+    default_src_resolved = DEFAULT_SRC_DIR.resolve()
+    try:
+        src_rel_prefix = src_dir.relative_to(default_src_resolved)
+    except ValueError:
+        src_rel_prefix = Path(".")
 
     drive_webhook_url = load_drive_webhook_url(args.drive_webhook)
     state = load_state()
@@ -2004,23 +2048,28 @@ def main() -> int:
     print("==========================================================================")
     print(" CHUẨN HÓA ĐỀ WORD (.DOCX) -> TOÁN MÃ LATEX & HÌNH HỌC TIKZ ('2. De chuan hoa')")
     print("==========================================================================")
-    print(f" Thư mục nguồn (giữ nguyên file gốc): {src_dir}")
-    print(f" Thư mục đích (đã chuẩn hóa)        : {dst_dir}")
+    print(f" Thư mục nguồn                      : {src_dir}")
+    print(f" Thư mục đích (để nạp lên Web)      : {dst_dir}")
+    if move_source:
+        print(f" Thư mục lưu sau khi chuẩn hóa xong : {archive_dir}")
     print(f" Tổng số file .docx tìm thấy        : {len(docx_files)}")
     print("--------------------------------------------------------------------------")
 
     if not docx_files:
-        print("Chưa có file .docx nào trong thư mục '1. De'.")
+        print("Chưa có file .docx nào trong thư mục nguồn.")
         return 0
 
     ok_count = 0
     skip_count = 0
     err_count = 0
+    moved_count = 0
+    failed_dirs: set[Path] = set()
 
     for src_path in docx_files:
         rel = src_path.relative_to(src_dir)
         dst_path = dst_dir / rel
         dst_path.parent.mkdir(parents=True, exist_ok=True)
+        archive_target = (archive_dir / src_rel_prefix / rel).resolve()
 
         raw_bytes = src_path.read_bytes()
         digest = sha256_bytes(raw_bytes) + "_v4_no_equiv_6_12"
@@ -2028,6 +2077,9 @@ def main() -> int:
         if not args.force and processed_map.get(str(rel)) == digest and dst_path.exists():
             print(f"[BỎ QUA - ĐÃ CHUẨN HÓA] {rel}")
             skip_count += 1
+            if move_source:
+                move_file_to_archive(src_path, archive_target)
+                moved_count += 1
             continue
 
         try:
@@ -2042,6 +2094,9 @@ def main() -> int:
             processed_map[str(rel)] = digest
             save_state(state)
             ok_count += 1
+            if move_source:
+                move_file_to_archive(src_path, archive_target)
+                moved_count += 1
             old_kb = max(1, round(len(raw_bytes) / 1024))
             new_kb = max(1, round(len(new_bytes) / 1024))
             drive_note = f" | Ảnh->Drive: {st['images_to_drive']}" if st.get("images_to_drive") else ""
@@ -2054,13 +2109,34 @@ def main() -> int:
             )
         except Exception as exc:
             err_count += 1
+            failed_dirs.add(src_path.parent.resolve())
             print(f"[LỖI] {rel}: {exc}")
+
+    # Di chuyển thêm các tệp phụ (ảnh/pdf/txt...) nằm cùng thư mục đã chuẩn hóa thành công, rồi dọn thư mục con rỗng trong '1. De'
+    if move_source:
+        extra_files = sorted(
+            p for p in src_dir.rglob("*")
+            if p.is_file() and not p.name.startswith("~$")
+        )
+        for extra in extra_files:
+            if any(extra.parent.resolve() == fd or fd in extra.parents for fd in failed_dirs):
+                continue
+            rel_extra = extra.relative_to(src_dir)
+            archive_extra = (archive_dir / src_rel_prefix / rel_extra).resolve()
+            move_file_to_archive(extra, archive_extra)
+            moved_count += 1
+        cleanup_empty_subfolders(src_dir)
+        if src_dir != default_src_resolved and default_src_resolved.exists():
+            cleanup_empty_subfolders(default_src_resolved)
 
     print("--------------------------------------------------------------------------")
     print(
-        f"HOÀN TẤT: Thành công {ok_count} file | Đã chuẩn hóa từ trước {skip_count} file | Lỗi {err_count} file."
+        f"HOÀN TẤT: Thành công {ok_count} file | Đã chuẩn hóa từ trước {skip_count} file | "
+        f"Lỗi {err_count} file | Đã chuyển vào '{archive_dir.name}': {moved_count} file."
     )
     print(f"Toàn bộ đề chuẩn hóa LaTeX & Hình học TikZ nằm tại: {dst_dir}")
+    if move_source:
+        print(f"Toàn bộ file & thư mục gốc đã chuyển sang         : {archive_dir}")
     return 0 if err_count == 0 else 1
 
 

@@ -3,7 +3,7 @@ chcp 65001 >nul
 title Chuan Hoa De (1. De -> 2. De chuan hoa) & Nap Len Web
 cd /d "%~dp0"
 
-echo [Buoc 1/2] Dang chuan hoa tat ca file Word trong thu muc "1. De" sang "2. De chuan hoa"...
+echo [Buoc 1/2] Dang chuan hoa tat ca file Word trong "1. De" sang "2. De chuan hoa" va chuyen ban goc sang "3. Da chuan hoa"...
 python -X utf8 tools\chuan_hoa_de.py
 if %ERRORLEVEL% NEQ 0 (
   echo.
