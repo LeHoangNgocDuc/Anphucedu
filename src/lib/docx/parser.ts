@@ -1,6 +1,12 @@
 import { XMLParser } from 'fast-xml-parser';
 import JSZip from 'jszip';
 import { detectExamClassification } from '../curriculum';
+import {
+  extractGoogleDriveFileId,
+  isMarkdownTableLine,
+  parseLatexTabularToTableBlock,
+  parseMarkdownPipeTable,
+} from '../question-raw-serializer';
 import { probeImageDimensions } from '../storage';
 import {
   PERIODIC_TERM_LABELS,
@@ -281,13 +287,16 @@ function splitInlineLatexInText(
     !text.includes('\\(') &&
     !text.includes('\\[') &&
     !text.includes('\\begin{') &&
-    !text.includes('*')
+    !text.includes('*') &&
+    !text.includes('IMAGE_URL') &&
+    !text.includes('drive.google.com') &&
+    !text.includes('![')
   ) {
     return [{ type: 'text', text, ...fmt }];
   }
 
   const regex =
-    /(\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$|\\begin\{(?:cases|aligned)\}[\s\S]+?\\end\{(?:cases|aligned)\})/g;
+    /(\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}|\\begin\{tabular\}\s*(?:\[[^\]]*\])?\s*\{[^}]*\}[\s\S]*?\\end\{tabular\}|\[\s*IMAGE_URL\s*:\s*([^\]]+)\]|!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)|https?:\/\/drive\.google\.com\/(?:file\/d\/[a-zA-Z0-9_-]+[^\s)]*|(?:open|uc|thumbnail)\?[^\s)]+)|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\n]+?\$|\\begin\{(?:cases|aligned)\}[\s\S]+?\\end\{(?:cases|aligned)\})/g;
   const out: ContentBlock[] = [];
   let lastIdx = 0;
   let match: RegExpExecArray | null;
@@ -298,6 +307,31 @@ function splitInlineLatexInText(
     const token = match[0];
     if (token.startsWith('\\begin{tikzpicture}')) {
       out.push({ type: 'tikz', code: token.trim() });
+    } else if (token.startsWith('\\begin{tabular}')) {
+      const tbl = parseLatexTabularToTableBlock(token);
+      if (tbl) out.push(tbl);
+      else out.push(...splitMarkdownInPlainText(token, fmt));
+    } else if (match[2]) {
+      out.push({
+        type: 'image',
+        assetId: '',
+        externalUrl: match[2].trim(),
+        alt: 'Hình vẽ đề bài',
+      });
+    } else if (match[4]) {
+      out.push({
+        type: 'image',
+        assetId: '',
+        externalUrl: match[4].trim(),
+        alt: (match[3] || 'Hình vẽ đề bài').trim(),
+      });
+    } else if (/^https?:\/\/drive\.google\.com\//i.test(token) && extractGoogleDriveFileId(token)) {
+      out.push({
+        type: 'image',
+        assetId: '',
+        externalUrl: token.trim(),
+        alt: 'Hình vẽ Google Drive',
+      });
     } else {
       const isDisplay =
         token.startsWith('$$') ||
@@ -914,6 +948,8 @@ export async function parseStandardizedDocx(
   const parseTableNode = async (tblChildren: XmlOrderedNode[]): Promise<ParsedTable> => {
     const rows: TableCellData[][] = [];
     const plainRows: string[][] = [];
+    // Track active vertical merges (`<w:vMerge/>`) keyed by grid column index -> anchor cell object
+    const activeVMerges = new Map<number, TableCellData>();
 
     for (const ch of tblChildren) {
       for (const [k, v] of Object.entries(ch)) {
@@ -921,11 +957,22 @@ export async function parseStandardizedDocx(
         if (localTag(k) === 'tr' && Array.isArray(v)) {
           const rowCells: TableCellData[] = [];
           const rowPlain: string[] = [];
+          let isHeaderRow = false;
+          let gridCol = 0;
+
           for (const trChild of v as XmlOrderedNode[]) {
             for (const [tk, tv] of Object.entries(trChild)) {
               if (tk === ':@' || tk === '#text') continue;
-              if (localTag(tk) === 'tc' && Array.isArray(tv)) {
+              const tlt = localTag(tk);
+              if (tlt === 'trPr' && Array.isArray(tv)) {
+                for (const tpr of tv as XmlOrderedNode[]) {
+                  for (const [tprK] of Object.entries(tpr)) {
+                    if (localTag(tprK) === 'tblHeader') isHeaderRow = true;
+                  }
+                }
+              } else if (tlt === 'tc' && Array.isArray(tv)) {
                 let colspan: number | undefined;
+                let vMergeMode: 'none' | 'restart' | 'continue' = 'none';
                 const cellBlocks: ContentBlock[] = [];
                 let firstPara = true;
                 for (const tcChild of tv as XmlOrderedNode[]) {
@@ -936,9 +983,13 @@ export async function parseStandardizedDocx(
                     if (clt === 'tcPr') {
                       for (const pr of carr) {
                         for (const [prk] of Object.entries(pr)) {
-                          if (localTag(prk) === 'gridSpan') {
+                          const pTag = localTag(prk);
+                          if (pTag === 'gridSpan') {
                             const gs = Number(getAttr(pr, 'val') || '1');
                             if (gs > 1) colspan = gs;
+                          } else if (pTag === 'vMerge') {
+                            const vmVal = (getAttr(pr, 'val') || '').toLowerCase();
+                            vMergeMode = vmVal === 'restart' ? 'restart' : 'continue';
                           }
                         }
                       }
@@ -949,19 +1000,41 @@ export async function parseStandardizedDocx(
                         cellBlocks.push(...p.blocks);
                         firstPara = false;
                       }
+                    } else if (clt === 'tbl') {
+                      // Support nested Word tables cleanly
+                      const nestedTbl = await parseTableNode(carr);
+                      if (nestedTbl.rows.length > 0) {
+                        cellBlocks.push({ type: 'table', rows: nestedTbl.rows });
+                      }
                     }
                   }
                 }
+
+                const spanCols = colspan || 1;
                 const cleaned = trimBlocksWhitespace(cellBlocks);
-                rowCells.push({
-                  blocks: cleaned,
-                  ...(colspan ? { colspan } : {}),
-                });
                 rowPlain.push(blocksToPlainText(cleaned).trim());
+
+                if (vMergeMode === 'continue' && activeVMerges.has(gridCol)) {
+                  const anchor = activeVMerges.get(gridCol)!;
+                  anchor.rowspan = (anchor.rowspan || 1) + 1;
+                } else {
+                  const cellObj: TableCellData = {
+                    blocks: cleaned,
+                    ...(colspan ? { colspan } : {}),
+                    ...(isHeaderRow ? { isHeader: true } : {}),
+                  };
+                  rowCells.push(cellObj);
+                  if (vMergeMode === 'restart') {
+                    for (let sc = 0; sc < spanCols; sc++) activeVMerges.set(gridCol + sc, cellObj);
+                  } else {
+                    for (let sc = 0; sc < spanCols; sc++) activeVMerges.delete(gridCol + sc);
+                  }
+                }
+                gridCol += spanCols;
               }
             }
           }
-          if (rowCells.length > 0) {
+          if (rowCells.length > 0 || rowPlain.some(Boolean)) {
             rows.push(rowCells);
             plainRows.push(rowPlain);
           }
@@ -1002,7 +1075,8 @@ export async function parseStandardizedDocx(
     }
   }
 
-  // Coalesce multi-paragraph \begin{tikzpicture} ... \end{tikzpicture} blocks into a single TikZ paragraph item!
+  // Coalesce multi-paragraph \begin{tikzpicture}...\end{tikzpicture}, \begin{tabular}...\end{tabular},
+  // and consecutive Markdown pipe-table rows `| ... | ... |` into structured blocks!
   const bodyItems: BodyItem[] = [];
   for (let i = 0; i < rawBodyItems.length; i++) {
     const it = rawBodyItems[i];
@@ -1041,6 +1115,69 @@ export async function parseStandardizedDocx(
         }
       }
     }
+
+    // Multi-paragraph LaTeX \begin{tabular} ... \end{tabular}
+    if (
+      it.kind === 'p' &&
+      it.plainText.includes('\\begin{tabular}') &&
+      !it.plainText.includes('\\end{tabular}')
+    ) {
+      const lines = [it.plainText];
+      let j = i + 1;
+      let closed = false;
+      while (j < rawBodyItems.length && j - i < 120) {
+        const nxt = rawBodyItems[j];
+        if (nxt.kind !== 'p') break;
+        lines.push(nxt.plainText);
+        if (nxt.plainText.includes('\\end{tabular}')) {
+          closed = true;
+          j++;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        const tblBlk = parseLatexTabularToTableBlock(lines.join('\n'));
+        if (tblBlk && tblBlk.type === 'table') {
+          bodyItems.push({
+            kind: 'tbl',
+            rows: tblBlk.rows,
+            plainRows: tblBlk.rows.map((r) =>
+              r.map((c) => blocksToPlainText(c.blocks).trim())
+            ),
+          });
+          i = j - 1;
+          continue;
+        }
+      }
+    }
+
+    // Consecutive Markdown pipe-table rows `| ... | ... |`
+    if (it.kind === 'p' && isMarkdownTableLine(it.plainText)) {
+      const mdLines = [it.plainText];
+      let j = i + 1;
+      while (j < rawBodyItems.length && j - i < 80) {
+        const nxt = rawBodyItems[j];
+        if (nxt.kind !== 'p' || !isMarkdownTableLine(nxt.plainText)) break;
+        mdLines.push(nxt.plainText);
+        j++;
+      }
+      if (mdLines.length >= 2) {
+        const tblBlk = parseMarkdownPipeTable(mdLines);
+        if (tblBlk && tblBlk.type === 'table') {
+          bodyItems.push({
+            kind: 'tbl',
+            rows: tblBlk.rows,
+            plainRows: tblBlk.rows.map((r) =>
+              r.map((c) => blocksToPlainText(c.blocks).trim())
+            ),
+          });
+          i = j - 1;
+          continue;
+        }
+      }
+    }
+
     bodyItems.push(it);
   }
 
@@ -2269,10 +2406,12 @@ export async function parseStandardizedDocx(
   let formulaCount = 0;
   let tableCount = 0;
   let tikzFigureCount = 0;
+  let externalFigureCount = 0;
   const countBlocksStats = (blks: ContentBlock[]) => {
     for (const b of blks) {
       if (b.type === 'formula') formulaCount++;
       else if (b.type === 'tikz') tikzFigureCount++;
+      else if (b.type === 'image' && b.externalUrl && !b.assetId) externalFigureCount++;
       else if (b.type === 'table') {
         tableCount++;
         for (const row of b.rows) {
@@ -2306,7 +2445,7 @@ export async function parseStandardizedDocx(
       a.assetType === 'rubric_image' ||
       a.assetType === 'unassigned_image'
   ).length;
-  const figureCount = rasterFigureCount + tikzFigureCount;
+  const figureCount = rasterFigureCount + tikzFigureCount + externalFigureCount;
 
   return {
     examCode,

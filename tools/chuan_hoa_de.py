@@ -22,12 +22,15 @@ Tính năng cốt lõi:
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
 import math
+import os
 import re
 import struct
+import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -1571,9 +1574,91 @@ def convert_inline_formulas_in_element(
             parent[:] = new_children
 
 
-def standardize_docx_bytes(raw_bytes: bytes, filename: str, rel_path: str = "") -> tuple[bytes, dict]:
+def load_drive_webhook_url(cli_url: str | None = None) -> str:
+    if cli_url and cli_url.strip():
+        return cli_url.strip()
+    env_url = os.environ.get("GDRIVE_UPLOAD_WEBHOOK_URL", "").strip()
+    if env_url:
+        return env_url
+    cfg_path = Path(__file__).resolve().parent / "drive_config.json"
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            return str(cfg.get("driveWebhookUrl") or "").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def upload_image_bytes_to_google_drive(
+    img_bytes: bytes,
+    filename: str,
+    webhook_url: str,
+    drive_cache: dict[str, str],
+) -> str | None:
     """
-    Đọc và chuẩn hóa file .docx sang dạng 'Toán mã LaTeX + Hình học TikZ', trả về (bytes_moi, bao_cao).
+    Đẩy ảnh phức tạp (khó tạo mã TikZ) lên Google Drive thông qua Google Apps Script Web App
+    của giáo viên, bật chia sẻ công khai và trả về đường link Google Drive.
+    Có bộ nhớ đệm SHA-256 để không tải trùng ảnh cũ.
+    """
+    if not webhook_url or not img_bytes:
+        return None
+    sha = sha256_bytes(img_bytes)
+    if sha in drive_cache and drive_cache[sha]:
+        return drive_cache[sha]
+
+    ext = filename.lower().split(".")[-1] if "." in filename else "png"
+    mime = (
+        "image/jpeg"
+        if ext in ("jpg", "jpeg")
+        else "image/gif"
+        if ext == "gif"
+        else "image/webp"
+        if ext == "webp"
+        else "image/svg+xml"
+        if ext == "svg"
+        else "image/png"
+    )
+
+    payload = json.dumps(
+        {
+            "filename": filename,
+            "mimeType": mime,
+            "base64": base64.b64encode(img_bytes).decode("ascii"),
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        webhook_url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            data = json.loads(raw)
+            file_id = str(data.get("fileId") or "").strip()
+            url = str(data.get("url") or "").strip()
+            if not url and file_id:
+                url = f"https://drive.google.com/file/d/{file_id}/view"
+            if url:
+                drive_cache[sha] = url
+                return url
+    except Exception:
+        return None
+    return None
+
+
+def standardize_docx_bytes(
+    raw_bytes: bytes,
+    filename: str,
+    rel_path: str = "",
+    drive_webhook_url: str = "",
+    drive_cache: dict[str, str] | None = None,
+) -> tuple[bytes, dict]:
+    """
+    Đọc và chuẩn hóa file .docx sang dạng 'Toán mã LaTeX + Hình học TikZ / Link Drive', trả về (bytes_moi, bao_cao).
     """
     stats = {
         "sections_normalized": 0,
@@ -1581,6 +1666,7 @@ def standardize_docx_bytes(raw_bytes: bytes, filename: str, rel_path: str = "") 
         "formulas_to_latex": 0,
         "formulas_preserved_raw": 0,
         "geometry_to_tikz": 0,
+        "images_to_drive": 0,
         "charts_repositioned": 0,
         "images_kept": 0,
         "orphan_media_cleaned": 0,
@@ -1721,7 +1807,47 @@ def standardize_docx_bytes(raw_bytes: bytes, filename: str, rel_path: str = "") 
                     body.insert(pos_in_body + 1, make_tikz_paragraph(tikz_code))
                 stats["geometry_to_tikz"] += 1
             else:
-                stats["images_kept"] += len(drws)
+                # Ảnh phức tạp (khó tạo code TikZ): nếu đã cấu hình Google Drive thì tải lên Drive lấy link [IMAGE_URL: ...]
+                uploaded_drive_urls: list[str] = []
+                if drive_webhook_url:
+                    cache_obj = drive_cache if drive_cache is not None else {}
+                    for d_el in drws:
+                        embed_rid = None
+                        for sub in d_el.iter():
+                            if sub.tag.endswith("blip"):
+                                embed_rid = (
+                                    sub.attrib.get(f"{{{R_NS}}}embed")
+                                    or sub.attrib.get(f"{{{R_NS}}}link")
+                                )
+                                if embed_rid:
+                                    break
+                        if embed_rid and embed_rid in rel_map:
+                            m_path = "word/" + rel_map[embed_rid].lstrip("/")
+                            m_bytes = zip_files.get(m_path, b"")
+                            m_name = f"{Path(filename).stem}_{Path(m_path).name}"
+                            d_url = upload_image_bytes_to_google_drive(
+                                m_bytes, m_name, drive_webhook_url, cache_obj
+                            )
+                            if d_url:
+                                uploaded_drive_urls.append(d_url)
+
+                if uploaded_drive_urls and len(uploaded_drive_urls) == len(drws):
+                    cur_plain = get_paragraph_plain_text(ch)
+                    pos_in_body = list(body).index(ch)
+                    tag_text = "\n".join(f"[IMAGE_URL: {u}]" for u in uploaded_drive_urls)
+                    url_p = ET.Element(f"{{{W_NS}}}p")
+                    url_p.append(make_text_run(tag_text))
+                    if not cur_plain:
+                        body.remove(ch)
+                        body.insert(pos_in_body, url_p)
+                    else:
+                        for r_el in list(ch.findall(f"{{{W_NS}}}r")):
+                            if r_el.find(f"{{{W_NS}}}drawing") is not None:
+                                ch.remove(r_el)
+                        body.insert(pos_in_body + 1, url_p)
+                    stats["images_to_drive"] += len(uploaded_drive_urls)
+                else:
+                    stats["images_kept"] += len(drws)
 
         # 4. Chuẩn hóa tiêu đề Phần, BẢNG ĐÁP ÁN, HƯỚNG DẪN GIẢI CHI TIẾT, nhãn Câu và [MÃ ĐỀ: ...]
         header_preview_lines: list[str] = []
@@ -1852,6 +1978,12 @@ def main() -> int:
     parser.add_argument("--src", type=str, default=str(DEFAULT_SRC_DIR), help="Thư mục đề gốc (mặc định: 1. De)")
     parser.add_argument("--dst", type=str, default=str(DEFAULT_DST_DIR), help="Thư mục đầu ra (mặc định: 2. De chuan hoa)")
     parser.add_argument("--force", action="store_true", help="Chuẩn hóa lại toàn bộ kể cả file đã xử lý trước đó")
+    parser.add_argument(
+        "--drive-webhook",
+        type=str,
+        default=None,
+        help="URL Google Apps Script Web App để tự động đẩy ảnh khó tạo code lên Google Drive và chèn [IMAGE_URL: ...]",
+    )
     args = parser.parse_args()
 
     src_dir = Path(args.src).resolve()
@@ -1859,8 +1991,10 @@ def main() -> int:
     src_dir.mkdir(parents=True, exist_ok=True)
     dst_dir.mkdir(parents=True, exist_ok=True)
 
+    drive_webhook_url = load_drive_webhook_url(args.drive_webhook)
     state = load_state()
     processed_map: dict = state.setdefault("processed", {})
+    drive_cache: dict[str, str] = state.setdefault("drive_cache", {})
 
     docx_files = sorted(
         p for p in src_dir.rglob("*.docx")
@@ -1897,18 +2031,25 @@ def main() -> int:
             continue
 
         try:
-            new_bytes, st = standardize_docx_bytes(raw_bytes, src_path.name, str(rel))
+            new_bytes, st = standardize_docx_bytes(
+                raw_bytes,
+                src_path.name,
+                str(rel),
+                drive_webhook_url=drive_webhook_url,
+                drive_cache=drive_cache,
+            )
             dst_path.write_bytes(new_bytes)
             processed_map[str(rel)] = digest
             save_state(state)
             ok_count += 1
             old_kb = max(1, round(len(raw_bytes) / 1024))
             new_kb = max(1, round(len(new_bytes) / 1024))
+            drive_note = f" | Ảnh->Drive: {st['images_to_drive']}" if st.get("images_to_drive") else ""
             print(
                 f"[THÀNH CÔNG] {rel} ({old_kb} KB -> {new_kb} KB) | "
                 f"Câu: {st['questions_detected']} | "
                 f"CT->LaTeX: {st['formulas_to_latex']} | "
-                f"Hình học->TikZ: {st['geometry_to_tikz']} | "
+                f"Hình học->TikZ: {st['geometry_to_tikz']}{drive_note} | "
                 f"Dọn rác media: {st['orphan_media_cleaned']}"
             )
         except Exception as exc:

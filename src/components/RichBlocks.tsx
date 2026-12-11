@@ -14,6 +14,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resolveDisplayImageUrl } from '@/lib/question-raw-serializer';
 import { compileTikzToSvg } from '@/lib/tikz-to-svg';
 import type { ContentBlock } from '@/lib/types';
 
@@ -168,6 +169,7 @@ function FormulaSpan({
 
 function ExamFigure({
   assetId,
+  externalUrl,
   alt,
   caption,
   hintWidth,
@@ -176,6 +178,7 @@ function ExamFigure({
   onImageLoadError,
 }: {
   assetId: string;
+  externalUrl?: string;
   alt?: string;
   caption?: string;
   hintWidth?: number;
@@ -189,7 +192,7 @@ function ExamFigure({
     hintWidth && hintHeight ? { w: hintWidth, h: hintHeight } : null
   );
 
-  const url = `/api/assets/${assetId}${retryCount > 0 ? `?retry=${retryCount}` : ''}`;
+  const url = resolveDisplayImageUrl(assetId, externalUrl, retryCount);
 
   const triggerReload = useCallback(() => {
     setState('loading');
@@ -265,7 +268,7 @@ function ExamFigure({
           }}
           onError={() => {
             setState('error');
-            onImageLoadError?.(assetId);
+            if (assetId) onImageLoadError?.(assetId);
           }}
           onClick={(e) => {
             e.stopPropagation();
@@ -521,6 +524,7 @@ export function RichBlocks({
               <ExamFigure
                 key={idx}
                 assetId={blk.assetId}
+                externalUrl={blk.externalUrl}
                 alt={blk.alt}
                 caption={blk.caption}
                 hintWidth={blk.width}
@@ -558,22 +562,28 @@ export function RichBlocks({
                 tabIndex={0}
                 role="region"
                 aria-label="Bảng dữ liệu trong câu hỏi"
-                className="table-region my-3 border border-slate-300 bg-white"
+                className="table-region my-3 max-w-full overflow-x-auto rounded-xl border border-slate-300 bg-white shadow-2xs"
               >
                 <table className="min-w-full border-collapse text-sm">
                   <tbody>
                     {blk.rows.map((row, rIdx) => (
-                      <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-50' : 'bg-white'}>
-                        {row.map((cell, cIdx) => (
-                          <td
-                            key={cIdx}
-                            colSpan={cell.colspan || 1}
-                            rowSpan={cell.rowspan || 1}
-                            className="border border-slate-300 px-3 py-2 align-middle"
-                          >
-                            <RichBlocks blocks={cell.blocks} />
-                          </td>
-                        ))}
+                      <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-100/80' : 'bg-white'}>
+                        {row.map((cell, cIdx) => {
+                          const isHead = Boolean(cell.isHeader || rIdx === 0);
+                          const Tag = isHead ? 'th' : 'td';
+                          return (
+                            <Tag
+                              key={cIdx}
+                              colSpan={cell.colspan || 1}
+                              rowSpan={cell.rowspan || 1}
+                              className={`border border-slate-300 px-3 py-2 align-middle ${
+                                isHead ? 'font-bold text-slate-900 text-center' : 'text-slate-800'
+                              }`}
+                            >
+                              <RichBlocks blocks={cell.blocks} />
+                            </Tag>
+                          );
+                        })}
                       </tr>
                     ))}
                   </tbody>

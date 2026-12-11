@@ -110,6 +110,7 @@ export type ContentBlock =
   | {
       type: 'image';
       assetId: string;
+      externalUrl?: string;
       alt?: string;
       caption?: string;
       width?: number;

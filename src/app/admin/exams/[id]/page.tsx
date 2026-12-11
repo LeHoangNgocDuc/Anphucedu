@@ -1638,7 +1638,7 @@ export default function AdminExamPreviewPage() {
                                     className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-300 px-2.5 py-1 text-xs font-bold text-teal-900 hover:bg-teal-100 cursor-pointer"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
-                                    Sửa câu hỏi
+                                    Sửa nguyên câu
                                   </button>
                                   <button
                                     type="button"

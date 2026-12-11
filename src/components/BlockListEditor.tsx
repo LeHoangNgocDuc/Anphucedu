@@ -3,17 +3,26 @@
 import {
   ArrowDown,
   ArrowUp,
+  ClipboardPaste,
   Compass,
   CornerDownLeft,
   ImagePlus,
+  Link2,
   Loader2,
   Pencil,
+  Plus,
   Sigma,
+  Table2,
   Trash2,
   Type,
 } from 'lucide-react';
 import React, { useRef, useState } from 'react';
-import type { ContentBlock } from '@/lib/types';
+import {
+  parseInlineTextToBlocks,
+  resolveDisplayImageUrl,
+  serializeBlocksToRawText,
+} from '@/lib/question-raw-serializer';
+import type { ContentBlock, TableCellData } from '@/lib/types';
 import {
   FormulaEditorModal,
   type FormulaContentBlock,
@@ -38,10 +47,12 @@ export function BlockListEditor({
   const [replaceImageIdx, setReplaceImageIdx] = useState<number | null>(null);
   const [uploadingImg, setUploadingImg] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [driveUrlOpen, setDriveUrlOpen] = useState(false);
+  const [driveUrlDraft, setDriveUrlDraft] = useState('');
 
   const [formulaModal, setFormulaModal] = useState<{
     open: boolean;
-    index: number | null; // null = insert new formula at end (or after selected)
+    index: number | null;
     insertAfterIndex?: number | null;
     block: FormulaContentBlock | null;
   }>({ open: false, index: null, block: null });
@@ -78,13 +89,18 @@ export function BlockListEditor({
     onChange(copy);
   };
 
-  const handleImageFilePicked = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const uploadSingleImageBlob = async (fileOrBlob: File | Blob, targetReplaceIdx: number | null) => {
     setUploadError('');
     setUploadingImg(true);
     try {
       const fd = new FormData();
-      fd.set('file', files[0]);
+      const fileObj =
+        fileOrBlob instanceof File
+          ? fileOrBlob
+          : new File([fileOrBlob], `pasted_${Date.now()}.png`, {
+              type: fileOrBlob.type || 'image/png',
+            });
+      fd.set('file', fileObj);
       fd.set('assetKind', 'question_image');
       if (examVersionId) fd.set('examVersionId', examVersionId);
 
@@ -106,8 +122,8 @@ export function BlockListEditor({
         ...(data.height ? { height: data.height } : {}),
       };
 
-      if (replaceImageIdx !== null && replaceImageIdx >= 0 && replaceImageIdx < blocks.length) {
-        updateBlockAt(replaceImageIdx, newImgBlock);
+      if (targetReplaceIdx !== null && targetReplaceIdx >= 0 && targetReplaceIdx < blocks.length) {
+        updateBlockAt(targetReplaceIdx, newImgBlock);
       } else {
         onChange([...blocks, newImgBlock]);
       }
@@ -118,8 +134,92 @@ export function BlockListEditor({
     }
   };
 
+  const handleImageFilePicked = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    await uploadSingleImageBlob(files[0], replaceImageIdx);
+  };
+
+  // Handle Ctrl+V paste of screenshot / copied image from clipboard
+  const handleClipboardPasteEvent = async (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.type.startsWith('image/')) {
+        const file = it.getAsFile();
+        if (file) {
+          e.preventDefault();
+          await uploadSingleImageBlob(file, replaceImageIdx);
+          return;
+        }
+      }
+    }
+  };
+
+  const handleReadClipboardButton = async (targetIdx: number | null) => {
+    setUploadError('');
+    if (!navigator.clipboard || !navigator.clipboard.read) {
+      setUploadError('Trình duyệt không mở quyền đọc trực tiếp nút này — thầy hãy bấm vào khung rồi nhấn tổ hợp phím Ctrl + V để dán ảnh.');
+      return;
+    }
+    try {
+      const clipItems = await navigator.clipboard.read();
+      for (const item of clipItems) {
+        const imgType = item.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          await uploadSingleImageBlob(blob, targetIdx);
+          return;
+        }
+      }
+      setUploadError('Trong bộ nhớ tạm chưa có ảnh chụp màn hình. Thầy hãy chụp ảnh (Win + Shift + S) hoặc Copy ảnh rồi bấm dán lại.');
+    } catch {
+      setUploadError('Hãy bấm chuột vào khung này rồi nhấn Ctrl + V để dán ảnh trực tiếp.');
+    }
+  };
+
+  const handleConfirmDriveUrl = () => {
+    const url = driveUrlDraft.trim();
+    if (!url) return;
+    const newImg: ContentBlock = {
+      type: 'image',
+      assetId: '',
+      externalUrl: url,
+      alt: 'Hình vẽ liên kết Google Drive',
+    };
+    if (replaceImageIdx !== null && replaceImageIdx >= 0 && replaceImageIdx < blocks.length) {
+      updateBlockAt(replaceImageIdx, newImg);
+    } else {
+      onChange([...blocks, newImg]);
+    }
+    setDriveUrlDraft('');
+    setDriveUrlOpen(false);
+    setReplaceImageIdx(null);
+  };
+
+  const handleInsertDefaultTable = () => {
+    const defaultRows: TableCellData[][] = [
+      [
+        { blocks: [{ type: 'text', text: 'Giá trị (x)', bold: true }], isHeader: true },
+        { blocks: [{ type: 'text', text: '1', bold: true }], isHeader: true },
+        { blocks: [{ type: 'text', text: '2', bold: true }], isHeader: true },
+        { blocks: [{ type: 'text', text: '3', bold: true }], isHeader: true },
+      ],
+      [
+        { blocks: [{ type: 'text', text: 'Tần số (n)' }] },
+        { blocks: [{ type: 'text', text: '5' }] },
+        { blocks: [{ type: 'text', text: '8' }] },
+        { blocks: [{ type: 'text', text: '7' }] },
+      ],
+    ];
+    onChange([...blocks, { type: 'table', rows: defaultRows }]);
+  };
+
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+    <div
+      onPaste={handleClipboardPasteEvent}
+      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-bold text-slate-800">{label}</span>
 
@@ -149,6 +249,17 @@ export function BlockListEditor({
             + Công thức Toán
           </button>
 
+          {!compact ? (
+            <button
+              type="button"
+              onClick={handleInsertDefaultTable}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-950 hover:bg-amber-100 cursor-pointer"
+            >
+              <Table2 className="w-3 h-3" />
+              + Bảng số liệu
+            </button>
+          ) : null}
+
           <button
             type="button"
             onClick={() =>
@@ -167,18 +278,41 @@ export function BlockListEditor({
           <button
             type="button"
             disabled={uploadingImg}
-            onClick={() => {
-              setReplaceImageIdx(null);
-              imgUploadRef.current?.click();
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
+            onClick={() => handleReadClipboardButton(null)}
+            title="Dán ảnh chụp màn hình từ Clipboard (hoặc nhấn Ctrl + V)"
+            className="inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-950 hover:bg-indigo-100 cursor-pointer"
           >
             {uploadingImg ? (
               <Loader2 className="w-3 h-3 animate-spin" />
             ) : (
-              <ImagePlus className="w-3 h-3" />
+              <ClipboardPaste className="w-3 h-3" />
             )}
-            + Ảnh hình vẽ
+            Dán ảnh (Ctrl+V)
+          </button>
+
+          <button
+            type="button"
+            disabled={uploadingImg}
+            onClick={() => {
+              setReplaceImageIdx(null);
+              imgUploadRef.current?.click();
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <ImagePlus className="w-3 h-3" />
+            Chọn tệp ảnh
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setReplaceImageIdx(null);
+              setDriveUrlOpen((o) => !o);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100 cursor-pointer"
+          >
+            <Link2 className="w-3 h-3" />
+            Link ảnh Drive
           </button>
 
           {!compact ? (
@@ -193,6 +327,37 @@ export function BlockListEditor({
           ) : null}
         </div>
       </div>
+
+      {driveUrlOpen ? (
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-lg border border-sky-200 bg-sky-50/70 p-2.5">
+          <input
+            type="url"
+            value={driveUrlDraft}
+            onChange={(e) => setDriveUrlDraft(e.target.value)}
+            placeholder="Dán link chia sẻ ảnh Google Drive (https://drive.google.com/file/d/.../view) hoặc link ảnh trực tiếp..."
+            className="flex-1 rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleConfirmDriveUrl}
+              className="rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-700 cursor-pointer"
+            >
+              {replaceImageIdx !== null ? 'Thay bằng link này' : 'Chèn ảnh từ link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDriveUrlOpen(false);
+                setReplaceImageIdx(null);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              Đóng
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       <input
         ref={imgUploadRef}
@@ -211,7 +376,7 @@ export function BlockListEditor({
       {/* Live Preview Box */}
       <div className="rounded-lg border border-slate-200 bg-white p-2.5 text-sm">
         <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-          Xem trước hiển thị:
+          Xem trước hiển thị (Mẹo: bấm vào khung rồi nhấn Ctrl+V để dán thẳng ảnh vừa chụp):
         </div>
         {blocks.length > 0 ? (
           <RichBlocks
@@ -224,7 +389,9 @@ export function BlockListEditor({
             }
           />
         ) : (
-          <span className="text-xs italic text-slate-400">(Chưa có nội dung — bấm + Đoạn chữ hoặc + Công thức)</span>
+          <span className="text-xs italic text-slate-400">
+            (Chưa có nội dung — bấm + Đoạn chữ, + Công thức, + Bảng hoặc nhấn Ctrl+V để dán ảnh)
+          </span>
         )}
       </div>
 
@@ -289,11 +456,11 @@ export function BlockListEditor({
                 <div className="flex flex-wrap items-center gap-3">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src={`/api/assets/${blk.assetId}`}
+                    src={resolveDisplayImageUrl(blk.assetId, blk.externalUrl)}
                     alt={blk.alt || 'Hình vẽ'}
                     className="h-14 w-auto max-w-[140px] object-contain rounded border border-slate-200 p-0.5 bg-slate-50"
                   />
-                  <div className="flex-1 min-w-[140px] space-y-1">
+                  <div className="flex-1 min-w-[160px] space-y-1.5">
                     <input
                       type="text"
                       value={blk.caption || ''}
@@ -303,28 +470,142 @@ export function BlockListEditor({
                       placeholder="Chú thích dưới hình (tuỳ chọn)..."
                       className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReplaceImageIdx(idx);
-                        imgUploadRef.current?.click();
-                      }}
-                      className="inline-flex items-center gap-1 rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
-                    >
-                      <ImagePlus className="w-3 h-3" />
-                      Thay hình vẽ khác
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleReadClipboardButton(idx)}
+                        className="inline-flex items-center gap-1 rounded border border-indigo-400 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-950 hover:bg-indigo-100 cursor-pointer"
+                      >
+                        <ClipboardPaste className="w-3 h-3" />
+                        Dán ảnh đè
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplaceImageIdx(idx);
+                          imgUploadRef.current?.click();
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3 h-3" />
+                        Chọn tệp khác
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplaceImageIdx(idx);
+                          setDriveUrlDraft(blk.externalUrl || '');
+                          setDriveUrlOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100 cursor-pointer"
+                      >
+                        <Link2 className="w-3 h-3" />
+                        Đổi link Drive
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : blk.type === 'line_break' ? (
                 <span className="text-slate-400 italic py-1 inline-block">
                   ↵ Ngắt xuống dòng mới
                 </span>
-              ) : (
-                <span className="text-slate-600 py-1 inline-block">
-                  Bảng số liệu ({blk.rows.length} dòng) — giữ nguyên cấu trúc bảng gốc
-                </span>
-              )}
+              ) : blk.type === 'table' ? (
+                <div className="space-y-2 py-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-700">
+                      Bảng dữ liệu ({blk.rows.length} dòng × {blk.rows[0]?.length || 0} cột) — gõ công thức dạng <code>$x^2$</code> ngay trong ô:
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cols = Math.max(2, blk.rows[0]?.length || 2);
+                          const newRow: TableCellData[] = Array.from({ length: cols }, () => ({
+                            blocks: [{ type: 'text', text: '' }],
+                          }));
+                          updateBlockAt(idx, { ...blk, rows: [...blk.rows, newRow] });
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded border border-teal-300 bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-900 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" /> Dòng
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextRows: TableCellData[][] = blk.rows.map((r, rI) => [
+                            ...r,
+                            {
+                              blocks: [{ type: 'text' as const, text: '' }],
+                              ...(rI === 0 ? { isHeader: true } : {}),
+                            },
+                          ]);
+                          updateBlockAt(idx, { ...blk, rows: nextRows });
+                        }}
+                        className="inline-flex items-center gap-0.5 rounded border border-teal-300 bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-900 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" /> Cột
+                      </button>
+                      {blk.rows.length > 1 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateBlockAt(idx, { ...blk, rows: blk.rows.slice(0, -1) })
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                        >
+                          - Dòng cuối
+                        </button>
+                      ) : null}
+                      {(blk.rows[0]?.length || 0) > 1 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateBlockAt(idx, {
+                              ...blk,
+                              rows: blk.rows.map((r) => (r.length > 1 ? r.slice(0, -1) : r)),
+                            })
+                          }
+                          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                        >
+                          - Cột cuối
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto rounded border border-slate-300">
+                    <table className="min-w-full border-collapse text-xs">
+                      <tbody>
+                        {blk.rows.map((row, rIdx) => (
+                          <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-100' : 'bg-white'}>
+                            {row.map((cell, cIdx) => (
+                              <td key={cIdx} className="border border-slate-300 p-1">
+                                <input
+                                  type="text"
+                                  defaultValue={serializeBlocksToRawText(cell.blocks)}
+                                  onBlur={(e) => {
+                                    const nextRows = blk.rows.map((rr, rrI) =>
+                                      rr.map((cc, ccI) =>
+                                        rrI === rIdx && ccI === cIdx
+                                          ? {
+                                              ...cc,
+                                              blocks: parseInlineTextToBlocks(e.target.value),
+                                            }
+                                          : cc
+                                      )
+                                    );
+                                    updateBlockAt(idx, { ...blk, rows: nextRows });
+                                  }}
+                                  className="w-full min-w-[72px] rounded border border-transparent hover:border-slate-300 focus:border-teal-600 bg-transparent px-1.5 py-1 text-xs focus:bg-white focus:outline-none"
+                                />
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {/* Block Reorder / Insert Formula After / Delete Controls */}
