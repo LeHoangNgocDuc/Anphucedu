@@ -6,7 +6,11 @@ import {
   getDb,
   getSystemSettings,
 } from '@/lib/db';
-import type { ContentCategory, PeriodicTerm } from '@/lib/types';
+import {
+  ALL_GRADE_CODES,
+  type ContentCategory,
+  type PeriodicTerm,
+} from '@/lib/types';
 
 export async function GET(req: NextRequest) {
   const startedAt = performance.now();
@@ -49,7 +53,27 @@ export async function GET(req: NextRequest) {
             e.open_at,
             e.close_at,
             e.school_header,
+            e.created_at,
             e.updated_at,
+            COALESCE(
+              (SELECT ij.batch_id FROM import_jobs ij
+               WHERE ij.exam_version_id = e.current_version_id AND ij.batch_id IS NOT NULL
+               ORDER BY ij.created_at DESC LIMIT 1),
+              (SELECT ij.batch_id FROM import_jobs ij
+               WHERE ij.exam_id = e.id AND ij.batch_id IS NOT NULL
+               ORDER BY ij.created_at ASC LIMIT 1)
+            ) AS upload_batch_id,
+            COALESCE(
+              (SELECT ib.created_at FROM import_batches ib
+               JOIN import_jobs ij ON ij.batch_id = ib.id
+               WHERE ij.exam_version_id = e.current_version_id
+               ORDER BY ij.created_at DESC LIMIT 1),
+              (SELECT ib.created_at FROM import_batches ib
+               JOIN import_jobs ij ON ij.batch_id = ib.id
+               WHERE ij.exam_id = e.id
+               ORDER BY ij.created_at ASC LIMIT 1),
+              e.created_at
+            ) AS uploaded_at,
             (SELECT COUNT(*) FROM exam_questions eq
              WHERE eq.exam_version_id = e.current_version_id
                AND (e.enable_essay = 1 OR eq.question_type != 'essay')) AS active_question_count,
@@ -62,33 +86,100 @@ export async function GET(req: NextRequest) {
     args: [],
   });
 
-  const allActivePublished = rowsRes.rows
+  // Query all attempt statuses for the signed-in student so Đã làm / Chưa làm is 100% accurate across all exams
+  const attemptStatusByExam = new Map<string, 'done' | 'in_progress'>();
+  if (studentSession) {
+    const allAttStatusRes = await db.execute({
+      sql: `SELECT exam_id, status FROM exam_attempts WHERE student_id = ?`,
+      args: [studentSession.studentId],
+    });
+    for (const row of allAttStatusRes.rows) {
+      const exId = String(row.exam_id);
+      const st = String(row.status);
+      if (st !== 'in_progress') {
+        attemptStatusByExam.set(exId, 'done');
+      } else if (!attemptStatusByExam.has(exId)) {
+        attemptStatusByExam.set(exId, 'in_progress');
+      }
+    }
+  }
+
+  const rawPublished = rowsRes.rows
     .filter((r) => {
       if (r.open_at && String(r.open_at) > nowIso) return false;
       if (r.close_at && String(r.close_at) < nowIso) return false;
       return true;
     })
-    .map((r) => ({
-      id: String(r.id),
-      examCode: String(r.exam_code),
-      title: String(r.title),
-      subject: String(r.subject || 'Toán'),
-      grade: String(r.grade || ''),
-      contentCategory: String(r.content_category || 'unclassified') as ContentCategory,
-      periodicTerm: r.periodic_term ? (String(r.periodic_term) as PeriodicTerm) : null,
-      chapterName: r.chapter_name ? String(r.chapter_name) : null,
-      lessonName: r.lesson_name ? String(r.lesson_name) : null,
-      semester: String(r.semester || ''),
-      topic: String(r.topic || ''),
-      durationMinutes: Number(r.duration_minutes || 60),
-      versionNumber: Number(r.active_version_number || 1),
-      allowRetake: Number(r.allow_retake) === 1,
-      enableEssay: Number(r.enable_essay) === 1,
-      questionCount: Number(r.active_question_count || 0),
-      totalPoints: Number(Number(r.active_total_points || 10).toFixed(2)),
-      schoolHeader: r.school_header ? String(r.school_header) : null,
-      closeAt: r.close_at ? String(r.close_at) : null,
-    }));
+    .map((r) => {
+      const id = String(r.id);
+      const uploadedAt = String(r.uploaded_at || r.created_at || r.updated_at || nowIso);
+      const uploadBatchKey = r.upload_batch_id ? String(r.upload_batch_id) : `exam_${id}`;
+      return {
+        id,
+        examCode: String(r.exam_code),
+        title: String(r.title),
+        subject: String(r.subject || 'Toán'),
+        grade: String(r.grade || ''),
+        contentCategory: String(r.content_category || 'unclassified') as ContentCategory,
+        periodicTerm: r.periodic_term ? (String(r.periodic_term) as PeriodicTerm) : null,
+        chapterName: r.chapter_name ? String(r.chapter_name) : null,
+        lessonName: r.lesson_name ? String(r.lesson_name) : null,
+        semester: String(r.semester || ''),
+        topic: String(r.topic || ''),
+        durationMinutes: Number(r.duration_minutes || 60),
+        versionNumber: Number(r.active_version_number || 1),
+        allowRetake: Number(r.allow_retake) === 1,
+        enableEssay: Number(r.enable_essay) === 1,
+        questionCount: Number(r.active_question_count || 0),
+        totalPoints: Number(Number(r.active_total_points || 10).toFixed(2)),
+        schoolHeader: r.school_header ? String(r.school_header) : null,
+        closeAt: r.close_at ? String(r.close_at) : null,
+        uploadedAt,
+        uploadBatchKey,
+        attemptStatus: (attemptStatusByExam.get(id) || 'not_started') as
+          | 'done'
+          | 'in_progress'
+          | 'not_started',
+      };
+    });
+
+  // Compute sequential upload rounds ("Lần 1, Lần 2, Lần 3...") per grade in chronological upload order
+  const batchMetaByGrade = new Map<
+    string,
+    Map<string, { earliestAt: string; round: number }>
+  >();
+  for (const ex of rawPublished) {
+    const gKey = ex.grade || '__OTHER__';
+    let gMap = batchMetaByGrade.get(gKey);
+    if (!gMap) {
+      gMap = new Map();
+      batchMetaByGrade.set(gKey, gMap);
+    }
+    const cur = gMap.get(ex.uploadBatchKey);
+    if (!cur || ex.uploadedAt < cur.earliestAt) {
+      gMap.set(ex.uploadBatchKey, { earliestAt: ex.uploadedAt, round: 1 });
+    }
+  }
+  for (const gMap of batchMetaByGrade.values()) {
+    const sortedBatches = Array.from(gMap.entries()).sort((a, b) =>
+      a[1].earliestAt !== b[1].earliestAt
+        ? a[1].earliestAt.localeCompare(b[1].earliestAt)
+        : a[0].localeCompare(b[0])
+    );
+    sortedBatches.forEach(([bKey, meta], idx) => {
+      gMap.set(bKey, { earliestAt: meta.earliestAt, round: idx + 1 });
+    });
+  }
+
+  const allActivePublished = rawPublished.map((ex) => {
+    const gKey = ex.grade || '__OTHER__';
+    const bMeta = batchMetaByGrade.get(gKey)?.get(ex.uploadBatchKey);
+    return {
+      ...ex,
+      uploadRound: bMeta?.round || 1,
+      batchUploadedAt: bMeta?.earliestAt || ex.uploadedAt,
+    };
+  });
 
   // Build non-empty filter metadata per grade so UI hides empty chapters/lessons automatically
   const filterTree: Record<
@@ -106,7 +197,7 @@ export async function GET(req: NextRequest) {
     }
   > = {};
 
-  for (const g of ['6', '7', '8', '9', '10', '11', '12']) {
+  for (const g of ALL_GRADE_CODES) {
     const gradeExams = allActivePublished.filter((ex) => ex.grade === g);
     const regularExams = gradeExams.filter((ex) => ex.contentCategory === 'regular');
     const periodicExams = gradeExams.filter((ex) => ex.contentCategory === 'periodic');

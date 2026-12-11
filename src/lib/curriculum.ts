@@ -364,6 +364,24 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       ],
     },
   ],
+  TS10: [
+    {
+      chapterNumber: 1,
+      chapterName: 'Chuyên đề Ôn thi Tuyển sinh vào 10',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Đề luyện thi Tuyển sinh vào 10 tổng hợp' },
+      ],
+    },
+  ],
+  TNTHPT: [
+    {
+      chapterNumber: 1,
+      chapterName: 'Chuyên đề Ôn thi Tốt nghiệp THPT',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Đề luyện thi Tốt nghiệp THPT tổng hợp' },
+      ],
+    },
+  ],
 };
 
 function stripDiacritics(s: string): string {
@@ -413,9 +431,17 @@ export function detectExamClassification(params: {
   let chapterName: string | null = null;
   let lessonName: string | null = null;
 
-  // 1. Detect Grade:
-  // Priority: Explicit [KHỐI: X] -> structured filename code (D6C1B1) -> explicit TOÁN/KHỐI/LỚP inside document header -> folder path fallback (e.g. "4. Toan 9")
-  const explicitGradeTag = docCombined.match(/\[\s*KHỐI\s*:\s*(1[0-2]|[6-9])\s*\]/i);
+  // 1. Detect Grade (including TS10 and TNTHPT):
+  // Priority: Explicit [KHỐI: X] -> TS10 / TNTHPT keywords -> structured filename code (D6C1B1) -> explicit TOÁN/KHỐI/LỚP inside document header -> folder path fallback
+  const explicitGradeTag = docCombined.match(/\[\s*KHỐI\s*:\s*(TS10|TNTHPT|1[0-2]|[6-9])\s*\]/i);
+  const isTs10 =
+    /(?:^|[\s_\-/\\])TS\s*10(?:$|[\s_\-/\\])|TUYỂN\s*SINH\s*(?:VÀO\s*)?(?:LỚP\s*)?10\b|ÔN\s*THI\s*VÀO\s*(?:LỚP\s*)?10\b/i.test(
+      fullCombined
+    );
+  const isTnThpt =
+    /(?:^|[\s_\-/\\])TN\s*THPT(?:$|[\s_\-/\\])|TỐT\s*NGHIỆP\s*THPT\b|THPT\s*QUỐC\s*GIA\b/i.test(
+      fullCombined
+    );
   const fileCodeMatch = stem.match(
     /^(?:[ĐDSHT]|TOAN|DE)?[_\-\s]*(1[0-2]|[6-9])[_\-\s]*C(\d{1,2})[_\-\s]*(?:B(\d{1,2})|(LTC|OTC|ONTAP))?\b/i
   );
@@ -423,7 +449,11 @@ export function detectExamClassification(params: {
   const folderGradeMatch = relContext.match(/\b(?:TOÁN|TOAN|KHỐI|KHOI|LỚP|LOP)[_\-\s]*(1[0-2]|[6-9])\b/i);
 
   if (explicitGradeTag) {
-    grade = explicitGradeTag[1];
+    grade = explicitGradeTag[1].toUpperCase();
+  } else if (isTs10) {
+    grade = 'TS10';
+  } else if (isTnThpt) {
+    grade = 'TNTHPT';
   } else if (fileCodeMatch) {
     grade = fileCodeMatch[1];
   } else if (textGradeMatch) {

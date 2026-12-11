@@ -85,7 +85,7 @@ interface StagedImportItem {
   };
 }
 
-const GRADE_OPTIONS = ['6', '7', '8', '9', '10', '11', '12'];
+const GRADE_OPTIONS = ['6', '7', '8', '9', '10', '11', '12', 'TS10', 'TNTHPT'];
 
 export default function AdminBulkImportPage() {
   const filesInputRef = useRef<HTMLInputElement | null>(null);
@@ -802,7 +802,11 @@ export default function AdminBulkImportPage() {
                             <option value="">— Chưa phân loại khối —</option>
                             {GRADE_OPTIONS.map((g) => (
                               <option key={g} value={g}>
-                                Toán {g} (Khối {g})
+                                {g === 'TS10'
+                                  ? 'TS10 (Tuyển sinh vào 10)'
+                                  : g === 'TNTHPT'
+                                  ? 'TNTHPT (Tốt nghiệp THPT)'
+                                  : `Toán ${g} (Khối ${g})`}
                               </option>
                             ))}
                           </select>

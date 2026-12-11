@@ -856,9 +856,13 @@ export default function AdminExamPreviewPage() {
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold"
                     >
                       <option value="">— Chưa phân loại —</option>
-                      {['6', '7', '8', '9', '10', '11', '12'].map((g) => (
+                      {['6', '7', '8', '9', '10', '11', '12', 'TS10', 'TNTHPT'].map((g) => (
                         <option key={g} value={g}>
-                          Toán {g} (Khối {g})
+                          {g === 'TS10'
+                            ? 'TS10 (Tuyển sinh vào 10)'
+                            : g === 'TNTHPT'
+                            ? 'TNTHPT (Tốt nghiệp THPT)'
+                            : `Toán ${g} (Khối ${g})`}
                         </option>
                       ))}
                     </select>

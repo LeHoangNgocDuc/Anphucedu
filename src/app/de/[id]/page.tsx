@@ -160,7 +160,9 @@ export default function ExamStartPage() {
               <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                 <div className="flex flex-wrap items-center gap-2 mb-3">
                   <span className="rounded-lg bg-teal-50 px-2.5 py-1 text-xs font-bold text-teal-800 border border-teal-200">
-                    Toán Khối {exam.grade}
+                    {exam.grade === 'TS10' || exam.grade === 'TNTHPT'
+                      ? exam.grade
+                      : `Toán Khối ${exam.grade}`}
                   </span>
                   <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
                     {exam.semester}

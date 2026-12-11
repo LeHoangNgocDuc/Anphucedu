@@ -394,6 +394,7 @@ const DEFAULT_SETTINGS: SystemSettings = {
     '10A', '10B', '10C',
     '11A', '11B', '11C',
     '12A', '12B', '12C',
+    'TS10', 'TNTHPT',
   ],
   shortAnswerRules: DEFAULT_SHORT_ANSWER_CONFIG,
 };
@@ -445,8 +446,15 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
         const list = Array.isArray(parsed.classList) ? parsed.classList : [];
         let changedGlobal = false;
         if (list.includes('6A1') && list.includes('12A2') && !list.includes('6A')) {
-          parsed.classList = DEFAULT_SETTINGS.classList;
+          parsed.classList = [...DEFAULT_SETTINGS.classList];
           changedGlobal = true;
+        } else if (Array.isArray(parsed.classList)) {
+          for (const extraCls of ['TS10', 'TNTHPT']) {
+            if (!parsed.classList.includes(extraCls)) {
+              parsed.classList.push(extraCls);
+              changedGlobal = true;
+            }
+          }
         }
         if (!presentKeys.has('essay_enabled_default_v1') && parsed.defaultEnableEssay === false) {
           parsed.defaultEnableEssay = true;

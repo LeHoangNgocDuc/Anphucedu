@@ -19,6 +19,32 @@ export const PERIODIC_TERM_LABELS: Record<PeriodicTerm, string> = {
   CKII: 'CKII — Cuối kỳ II',
 };
 
+export const ALL_GRADE_CODES = [
+  '6',
+  '7',
+  '8',
+  '9',
+  '10',
+  '11',
+  '12',
+  'TS10',
+  'TNTHPT',
+] as const;
+
+export function formatGradeLabel(grade: string | null | undefined): string {
+  const g = (grade || '').trim();
+  if (!g) return 'Chưa phân khối';
+  if (g === 'TS10') return 'TS10';
+  if (g === 'TNTHPT') return 'TNTHPT';
+  return `Toán ${g}`;
+}
+
+export function formatGradeOptionLabel(grade: string): string {
+  if (grade === 'TS10') return 'TS10 (Tuyển sinh vào 10)';
+  if (grade === 'TNTHPT') return 'TNTHPT (Tốt nghiệp THPT)';
+  return `Toán ${grade} (Khối ${grade})`;
+}
+
 export type QuestionType =
   | 'multiple_choice'
   | 'true_false'

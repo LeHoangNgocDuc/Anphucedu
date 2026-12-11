@@ -176,6 +176,17 @@ export default function ExamTakingPage() {
         } catch {
           // ignore localStorage read errors
         }
+      } else if (data.attempt?.examId) {
+        try {
+          const rawDone = localStorage.getItem('nhd_done_exams_v1');
+          const doneList: string[] = rawDone ? JSON.parse(rawDone) : [];
+          if (!doneList.includes(data.attempt.examId)) {
+            doneList.push(data.attempt.examId);
+            localStorage.setItem('nhd_done_exams_v1', JSON.stringify(doneList));
+          }
+        } catch {
+          // ignore localStorage write errors
+        }
       }
 
       setAnswers(initial);
