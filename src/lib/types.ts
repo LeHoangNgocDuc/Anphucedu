@@ -32,16 +32,17 @@ export const ALL_GRADE_CODES = [
 ] as const;
 
 export function formatGradeLabel(grade: string | null | undefined): string {
-  const g = (grade || '').trim();
+  const g = (grade || '').trim().toUpperCase();
   if (!g) return 'Chưa phân khối';
   if (g === 'TS10') return 'TS10';
-  if (g === 'TNTHPT') return 'TNTHPT';
-  return `Toán ${g}`;
+  if (g === 'TNTHPT' || g === 'TNTHPTQG') return 'TNTHPTQG';
+  return `Toán ${grade?.trim()}`;
 }
 
 export function formatGradeOptionLabel(grade: string): string {
-  if (grade === 'TS10') return 'TS10 (Tuyển sinh vào 10)';
-  if (grade === 'TNTHPT') return 'TNTHPT (Tốt nghiệp THPT)';
+  const g = grade.trim().toUpperCase();
+  if (g === 'TS10') return 'TS10 (Tuyển sinh vào 10)';
+  if (g === 'TNTHPT' || g === 'TNTHPTQG') return 'TNTHPTQG (Tốt nghiệp THPT Quốc gia)';
   return `Toán ${grade} (Khối ${grade})`;
 }
 

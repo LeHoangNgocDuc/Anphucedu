@@ -161,6 +161,16 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       ],
     },
     {
+      chapterNumber: 5,
+      chapterName: 'Chương 5. Thu thập và biểu diễn dữ liệu',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Thu thập và phân loại dữ liệu' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Biểu đồ hình quạt tròn' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Biểu đồ đoạn thẳng' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 5' },
+      ],
+    },
+    {
       chapterNumber: 6,
       chapterName: 'Chương 6. Tỉ lệ thức và đại lượng tỉ lệ',
       lessons: [
@@ -176,6 +186,34 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
         { lessonCode: 'B1', lessonName: 'Bài 1. Biểu thức đại số' },
         { lessonCode: 'B2', lessonName: 'Bài 2. Đa thức một biến và các phép tính' },
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 7' },
+      ],
+    },
+    {
+      chapterNumber: 8,
+      chapterName: 'Chương 8. Làm quen với biến cố và xác suất của biến cố',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Làm quen với biến cố' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Làm quen với xác suất của biến cố' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 8' },
+      ],
+    },
+    {
+      chapterNumber: 9,
+      chapterName: 'Chương 9. Quan hệ giữa các yếu tố trong một tam giác',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Quan hệ giữa góc và cạnh đối diện. Bất đẳng thức tam giác' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Sự đồng quy của ba đường trung tuyến, ba đường phân giác' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Sự đồng quy của ba đường trung trực, ba đường cao' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 9' },
+      ],
+    },
+    {
+      chapterNumber: 10,
+      chapterName: 'Chương 10. Một số hình khối trong thực tiễn',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Hình hộp chữ nhật và hình lập phương' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hình lăng trụ đứng tam giác và hình lăng trụ đứng tứ giác' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 10' },
       ],
     },
   ],
@@ -217,6 +255,16 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       ],
     },
     {
+      chapterNumber: 5,
+      chapterName: 'Chương 5. Dữ liệu và biểu đồ',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Thu thập và phân loại dữ liệu' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Biểu diễn dữ liệu bằng bảng, biểu đồ' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Phân tích số liệu thống kê dựa vào biểu đồ' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 5' },
+      ],
+    },
+    {
       chapterNumber: 6,
       chapterName: 'Chương 6. Phân thức đại số',
       lessons: [
@@ -232,6 +280,35 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
         { lessonCode: 'B1', lessonName: 'Bài 1. Phương trình bậc nhất một ẩn' },
         { lessonCode: 'B2', lessonName: 'Bài 2. Hàm số bậc nhất và đồ thị' },
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 7' },
+      ],
+    },
+    {
+      chapterNumber: 8,
+      chapterName: 'Chương 8. Mở đầu về tính xác suất của biến cố',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Kết quả có thể và kết quả thuận lợi' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Cách tính xác suất của biến cố bằng tỉ số' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Mối liên hệ giữa xác suất thực nghiệm với xác suất và ứng dụng' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 8' },
+      ],
+    },
+    {
+      chapterNumber: 9,
+      chapterName: 'Chương 9. Tam giác đồng dạng',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Hai tam giác đồng dạng và ba trường hợp đồng dạng' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Định lí Pythagore và ứng dụng' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Các trường hợp đồng dạng của hai tam giác vuông' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 9' },
+      ],
+    },
+    {
+      chapterNumber: 10,
+      chapterName: 'Chương 10. Một số hình khối trong thực tiễn',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Hình chóp tam giác đều' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hình chóp tứ giác đều' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 10' },
       ],
     },
   ],
@@ -281,6 +358,7 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       lessons: [
         { lessonCode: 'B1', lessonName: 'Bài 1. Mở đầu về đường tròn. Cung và dây của một đường tròn' },
         { lessonCode: 'B2', lessonName: 'Bài 2. Tiếp tuyến của đường tròn và vị trí tương đối' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Góc ở tâm, góc nội tiếp. Độ dài cung tròn và diện tích hình quạt' },
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 5' },
       ],
     },
@@ -290,7 +368,46 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       lessons: [
         { lessonCode: 'B1', lessonName: 'Bài 1. Hàm số y = ax² (a ≠ 0)' },
         { lessonCode: 'B2', lessonName: 'Bài 2. Phương trình bậc hai một ẩn. Định lí Viète' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Giải bài toán bằng cách lập phương trình bậc hai' },
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 6' },
+      ],
+    },
+    {
+      chapterNumber: 7,
+      chapterName: 'Chương 7. Tần số và tần số tương đối',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Bảng tần số và biểu đồ tần số' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Bảng tần số tương đối và biểu đồ tần số tương đối' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Bảng tần số, tần số tương đối ghép nhóm và biểu đồ' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 7' },
+      ],
+    },
+    {
+      chapterNumber: 8,
+      chapterName: 'Chương 8. Xác suất của biến cố trong một số mô hình xác suất đơn giản',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Không gian mẫu và biến cố' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Xác suất của biến cố' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 8' },
+      ],
+    },
+    {
+      chapterNumber: 9,
+      chapterName: 'Chương 9. Đường tròn ngoại tiếp và đường tròn nội tiếp',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Đường tròn ngoại tiếp và đường tròn nội tiếp của một tam giác' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Tứ giác nội tiếp' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Đa giác đều' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 9' },
+      ],
+    },
+    {
+      chapterNumber: 10,
+      chapterName: 'Chương 10. Một số hình khối trong thực tiễn',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Hình trụ và hình nón' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hình cầu' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 10' },
       ],
     },
   ],
@@ -322,6 +439,66 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 3' },
       ],
     },
+    {
+      chapterNumber: 4,
+      chapterName: 'Chương 4. Vectơ',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Các khái niệm mở đầu về vectơ' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Tổng và hiệu của hai vectơ' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Tích của một vectơ với một số. Tích vô hướng của hai vectơ' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 4' },
+      ],
+    },
+    {
+      chapterNumber: 5,
+      chapterName: 'Chương 5. Các số đặc trưng của mẫu số liệu không ghép nhóm',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Số gần đúng và sai số' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Các số đặc trưng đo xu thế trung tâm' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Các số đặc trưng đo độ phân tán' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 5' },
+      ],
+    },
+    {
+      chapterNumber: 6,
+      chapterName: 'Chương 6. Hàm số, đồ thị và ứng dụng',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Hàm số và đồ thị' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hàm số bậc hai' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Dấu của tam thức bậc hai và bất phương trình bậc hai một ẩn' },
+        { lessonCode: 'B4', lessonName: 'Bài 4. Phương trình quy về phương trình bậc hai' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 6' },
+      ],
+    },
+    {
+      chapterNumber: 7,
+      chapterName: 'Chương 7. Phương pháp tọa độ trong mặt phẳng',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Phương trình đường thẳng' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Đường tròn trong mặt phẳng tọa độ' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Ba đường conic' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 7' },
+      ],
+    },
+    {
+      chapterNumber: 8,
+      chapterName: 'Chương 8. Đại số tổ hợp',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Quy tắc đếm' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hoán vị, chỉnh hợp và tổ hợp' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Nhị thức Newton' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 8' },
+      ],
+    },
+    {
+      chapterNumber: 9,
+      chapterName: 'Chương 9. Tính xác suất theo định nghĩa cổ điển',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Biến cố và định nghĩa cổ điển của xác suất' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Thực hành tính xác suất theo định nghĩa cổ điển' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 9' },
+      ],
+    },
   ],
   '11': [
     {
@@ -329,7 +506,8 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       chapterName: 'Chương 1. Hàm số lượng giác và phương trình lượng giác',
       lessons: [
         { lessonCode: 'B1', lessonName: 'Bài 1. Giá trị lượng giác của góc lượng giác' },
-        { lessonCode: 'B2', lessonName: 'Bài 2. Hàm số lượng giác và phương trình lượng giác' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Công thức lượng giác' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Hàm số lượng giác và phương trình lượng giác' },
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 1' },
       ],
     },
@@ -338,8 +516,76 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       chapterName: 'Chương 2. Dãy số. Cấp số cộng và cấp số nhân',
       lessons: [
         { lessonCode: 'B1', lessonName: 'Bài 1. Dãy số' },
-        { lessonCode: 'B2', lessonName: 'Bài 2. Cấp số cộng và cấp số nhân' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Cấp số cộng' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Cấp số nhân' },
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 2' },
+      ],
+    },
+    {
+      chapterNumber: 3,
+      chapterName: 'Chương 3. Các số đặc trưng đo xu thế trung tâm của mẫu số liệu ghép nhóm',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Mẫu số liệu ghép nhóm' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Các số đặc trưng đo xu thế trung tâm' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 3' },
+      ],
+    },
+    {
+      chapterNumber: 4,
+      chapterName: 'Chương 4. Quan hệ song song trong không gian',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Đường thẳng và mặt phẳng trong không gian' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hai đường thẳng song song. Đường thẳng và mặt phẳng song song' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Hai mặt phẳng song song. Phép chiếu song song' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 4' },
+      ],
+    },
+    {
+      chapterNumber: 5,
+      chapterName: 'Chương 5. Giới hạn. Hàm số liên tục',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Giới hạn của dãy số' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Giới hạn của hàm số' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Hàm số liên tục' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 5' },
+      ],
+    },
+    {
+      chapterNumber: 6,
+      chapterName: 'Chương 6. Hàm số mũ và hàm số lôgarit',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Phép tính lũy thừa và lôgarit' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hàm số mũ và hàm số lôgarit' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Phương trình, bất phương trình mũ và lôgarit' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 6' },
+      ],
+    },
+    {
+      chapterNumber: 7,
+      chapterName: 'Chương 7. Quan hệ vuông góc trong không gian',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Hai đường thẳng vuông góc. Đường thẳng vuông góc với mặt phẳng' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hai mặt phẳng vuông góc. Khoảng cách trong không gian' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Thể tích khối chóp, khối lăng trụ' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 7' },
+      ],
+    },
+    {
+      chapterNumber: 8,
+      chapterName: 'Chương 8. Các quy tắc tính xác suất',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Biến cố hợp, biến cố giao, biến cố độc lập' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Công thức cộng xác suất và công thức nhân xác suất' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 8' },
+      ],
+    },
+    {
+      chapterNumber: 9,
+      chapterName: 'Chương 9. Đạo hàm',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Định nghĩa và ý nghĩa của đạo hàm' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Các quy tắc tính đạo hàm. Đạo hàm cấp hai' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 9' },
       ],
     },
   ],
@@ -355,12 +601,50 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
       ],
     },
     {
+      chapterNumber: 2,
+      chapterName: 'Chương 2. Vectơ và hệ trục tọa độ trong không gian',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Vectơ trong không gian' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Hệ trục tọa độ trong không gian' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Biểu thức tọa độ của các phép toán vectơ' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 2' },
+      ],
+    },
+    {
+      chapterNumber: 3,
+      chapterName: 'Chương 3. Các số đặc trưng đo mức độ phân tán của mẫu số liệu ghép nhóm',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Khoảng biến thiên và khoảng tứ phân vị' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Phương sai và độ lệch chuẩn' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 3' },
+      ],
+    },
+    {
       chapterNumber: 4,
       chapterName: 'Chương 4. Nguyên hàm và Tích phân',
       lessons: [
         { lessonCode: 'B1', lessonName: 'Bài 1. Nguyên hàm' },
         { lessonCode: 'B2', lessonName: 'Bài 2. Tích phân và ứng dụng hình học' },
         { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 4' },
+      ],
+    },
+    {
+      chapterNumber: 5,
+      chapterName: 'Chương 5. Phương pháp tọa độ trong không gian',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Phương trình mặt phẳng' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Phương trình đường thẳng trong không gian' },
+        { lessonCode: 'B3', lessonName: 'Bài 3. Công thức tính góc trong không gian. Phương trình mặt cầu' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 5' },
+      ],
+    },
+    {
+      chapterNumber: 6,
+      chapterName: 'Chương 6. Xác suất có điều kiện',
+      lessons: [
+        { lessonCode: 'B1', lessonName: 'Bài 1. Xác suất có điều kiện' },
+        { lessonCode: 'B2', lessonName: 'Bài 2. Công thức xác suất toàn phần và công thức Bayes' },
+        { lessonCode: 'LTC', lessonName: 'Ôn tập & Luyện tập chung Chương 6' },
       ],
     },
   ],
@@ -431,15 +715,17 @@ export function detectExamClassification(params: {
   let chapterName: string | null = null;
   let lessonName: string | null = null;
 
-  // 1. Detect Grade (including TS10 and TNTHPT):
+  // 1. Detect Grade (including TS10 and TNTHPT / TNTHPTQG):
   // Priority: Explicit [KHỐI: X] -> TS10 / TNTHPT keywords -> structured filename code (D6C1B1) -> explicit TOÁN/KHỐI/LỚP inside document header -> folder path fallback
-  const explicitGradeTag = docCombined.match(/\[\s*KHỐI\s*:\s*(TS10|TNTHPT|1[0-2]|[6-9])\s*\]/i);
+  const explicitGradeTag = docCombined.match(
+    /\[\s*KHỐI\s*:\s*(TS10|TNTHPT(?:QG)?|1[0-2]|[6-9])\s*\]/i
+  );
   const isTs10 =
     /(?:^|[\s_\-/\\])TS\s*10(?:$|[\s_\-/\\])|TUYỂN\s*SINH\s*(?:VÀO\s*)?(?:LỚP\s*)?10\b|ÔN\s*THI\s*VÀO\s*(?:LỚP\s*)?10\b/i.test(
       fullCombined
     );
   const isTnThpt =
-    /(?:^|[\s_\-/\\])TN\s*THPT(?:$|[\s_\-/\\])|TỐT\s*NGHIỆP\s*THPT\b|THPT\s*QUỐC\s*GIA\b/i.test(
+    /(?:^|[\s_\-/\\])TN\s*THPT(?:\s*QG)?(?:$|[\s_\-/\\])|TỐT\s*NGHIỆP\s*THPT\b|THPT\s*QUỐC\s*GIA\b/i.test(
       fullCombined
     );
   const fileCodeMatch = stem.match(
@@ -449,7 +735,8 @@ export function detectExamClassification(params: {
   const folderGradeMatch = relContext.match(/\b(?:TOÁN|TOAN|KHỐI|KHOI|LỚP|LOP)[_\-\s]*(1[0-2]|[6-9])\b/i);
 
   if (explicitGradeTag) {
-    grade = explicitGradeTag[1].toUpperCase();
+    const rawTag = explicitGradeTag[1].toUpperCase();
+    grade = rawTag === 'TNTHPTQG' ? 'TNTHPT' : rawTag;
   } else if (isTs10) {
     grade = 'TS10';
   } else if (isTnThpt) {

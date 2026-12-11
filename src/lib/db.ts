@@ -557,6 +557,62 @@ export async function getDb(): Promise<Client> {
   return client;
 }
 
+function mergeCurriculumWithDefaults(stored: CurriculumMap): CurriculumMap {
+  const merged: CurriculumMap = {};
+  const allGrades = new Set([
+    ...Object.keys(DEFAULT_CURRICULUM_CATALOG),
+    ...Object.keys(stored || {}),
+  ]);
+
+  for (const g of allGrades) {
+    const defChaps = DEFAULT_CURRICULUM_CATALOG[g] || [];
+    const storedChaps = Array.isArray(stored?.[g]) ? stored[g] : [];
+    const byName = new Map<string, (typeof defChaps)[number]>();
+
+    for (const dc of defChaps) {
+      byName.set(dc.chapterName.toLowerCase(), {
+        chapterNumber: dc.chapterNumber,
+        chapterName: dc.chapterName,
+        lessons: dc.lessons.map((l) => ({ ...l })),
+      });
+    }
+
+    for (const sc of storedChaps) {
+      if (!sc || !sc.chapterName) continue;
+      const key = sc.chapterName.toLowerCase();
+      const existing =
+        byName.get(key) ||
+        Array.from(byName.values()).find((c) => c.chapterNumber === sc.chapterNumber);
+      if (!existing) {
+        byName.set(key, {
+          chapterNumber: sc.chapterNumber || byName.size + 1,
+          chapterName: sc.chapterName,
+          lessons: Array.isArray(sc.lessons) ? sc.lessons.map((l) => ({ ...l })) : [],
+        });
+      } else if (Array.isArray(sc.lessons)) {
+        for (const sl of sc.lessons) {
+          if (
+            sl?.lessonName &&
+            !existing.lessons.some(
+              (el) => el.lessonName.toLowerCase() === sl.lessonName.toLowerCase()
+            )
+          ) {
+            existing.lessons.push({
+              lessonCode: sl.lessonCode || `CUSTOM_${existing.lessons.length + 1}`,
+              lessonName: sl.lessonName,
+            });
+          }
+        }
+      }
+    }
+
+    merged[g] = Array.from(byName.values()).sort(
+      (a, b) => a.chapterNumber - b.chapterNumber
+    );
+  }
+  return merged;
+}
+
 export async function getCurriculumCatalog(): Promise<CurriculumMap> {
   const db = await getDb();
   const res = await db.execute({
@@ -566,7 +622,7 @@ export async function getCurriculumCatalog(): Promise<CurriculumMap> {
   if (res.rows.length === 0) return DEFAULT_CURRICULUM_CATALOG;
   try {
     const parsed = JSON.parse(String(res.rows[0].value_json)) as CurriculumMap;
-    return { ...DEFAULT_CURRICULUM_CATALOG, ...parsed };
+    return mergeCurriculumWithDefaults(parsed);
   } catch {
     return DEFAULT_CURRICULUM_CATALOG;
   }

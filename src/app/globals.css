@@ -102,3 +102,35 @@ dialog::backdrop {
   container-type: inline-size;
   border-radius: 0.75rem;
 }
+
+/* Accessible native tree disclosure (<details> / <summary>) per Modern Web Guidance */
+.exam-tree summary {
+  list-style: none;
+  min-block-size: var(--target-size);
+  user-select: none;
+}
+
+.exam-tree summary::-webkit-details-marker {
+  display: none;
+}
+
+:where(.exam-tree summary):focus-visible {
+  outline: 3px solid #0d9488;
+  outline-offset: 2px;
+}
+
+.exam-tree details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.exam-tree details:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .exam-tree details::details-content {
+    transition: block-size 0.22s ease-in-out, content-visibility 0.22s ease-in-out allow-discrete;
+  }
+}

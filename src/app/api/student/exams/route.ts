@@ -22,7 +22,8 @@ export async function GET(req: NextRequest) {
   ]);
 
   const sp = req.nextUrl.searchParams;
-  const grade = (sp.get('grade') || '').trim();
+  const rawGradeParam = (sp.get('grade') || '').trim();
+  const grade = rawGradeParam.toUpperCase() === 'TNTHPTQG' ? 'TNTHPT' : rawGradeParam;
   const contentCategory = (sp.get('contentCategory') || '').trim();
   const periodicTerm = (sp.get('periodicTerm') || '').trim();
   const chapterName = (sp.get('chapterName') || '').trim();
@@ -114,12 +115,14 @@ export async function GET(req: NextRequest) {
       const id = String(r.id);
       const uploadedAt = String(r.uploaded_at || r.created_at || r.updated_at || nowIso);
       const uploadBatchKey = r.upload_batch_id ? String(r.upload_batch_id) : `exam_${id}`;
+      const rawGrade = String(r.grade || '').trim();
+      const normGrade = rawGrade.toUpperCase() === 'TNTHPTQG' ? 'TNTHPT' : rawGrade;
       return {
         id,
         examCode: String(r.exam_code),
         title: String(r.title),
         subject: String(r.subject || 'Toán'),
-        grade: String(r.grade || ''),
+        grade: normGrade,
         contentCategory: String(r.content_category || 'unclassified') as ContentCategory,
         periodicTerm: r.periodic_term ? (String(r.periodic_term) as PeriodicTerm) : null,
         chapterName: r.chapter_name ? String(r.chapter_name) : null,
@@ -143,11 +146,31 @@ export async function GET(req: NextRequest) {
       };
     });
 
-  // Compute sequential upload rounds ("Lần 1, Lần 2, Lần 3...") per grade in chronological upload order
+  const getTreeNodeScopeKey = (ex: (typeof rawPublished)[number]): string => {
+    const gKey = ex.grade || '__OTHER__';
+    if (gKey === 'TS10' || gKey === 'TNTHPT') {
+      return `grade:${gKey}`;
+    }
+    if (ex.contentCategory === 'periodic') {
+      return `periodic:${gKey}:${ex.periodicTerm || '__OTHER__'}`;
+    }
+    if (ex.contentCategory === 'regular') {
+      return `regular:${gKey}:${ex.chapterName || '__GENERAL__'}:${ex.lessonName || '__CHAPTER__'}`;
+    }
+    return `unclassified:${gKey}`;
+  };
+
+  // 1. Compute sequential upload rounds ("Lần 1, Lần 2, Lần 3...") per grade (used for TS10 / TNTHPTQG & grade overview)
   const batchMetaByGrade = new Map<
     string,
     Map<string, { earliestAt: string; round: number }>
   >();
+  // 2. Also compute sequential upload rounds ("Lần 1, Lần 2, Lần 3...") per specific tree leaf node (e.g. a KTTX lesson or periodic term)
+  const batchMetaByNode = new Map<
+    string,
+    Map<string, { earliestAt: string; round: number }>
+  >();
+
   for (const ex of rawPublished) {
     const gKey = ex.grade || '__OTHER__';
     let gMap = batchMetaByGrade.get(gKey);
@@ -155,11 +178,23 @@ export async function GET(req: NextRequest) {
       gMap = new Map();
       batchMetaByGrade.set(gKey, gMap);
     }
-    const cur = gMap.get(ex.uploadBatchKey);
-    if (!cur || ex.uploadedAt < cur.earliestAt) {
+    const curG = gMap.get(ex.uploadBatchKey);
+    if (!curG || ex.uploadedAt < curG.earliestAt) {
       gMap.set(ex.uploadBatchKey, { earliestAt: ex.uploadedAt, round: 1 });
     }
+
+    const nKey = getTreeNodeScopeKey(ex);
+    let nMap = batchMetaByNode.get(nKey);
+    if (!nMap) {
+      nMap = new Map();
+      batchMetaByNode.set(nKey, nMap);
+    }
+    const curN = nMap.get(ex.uploadBatchKey);
+    if (!curN || ex.uploadedAt < curN.earliestAt) {
+      nMap.set(ex.uploadBatchKey, { earliestAt: ex.uploadedAt, round: 1 });
+    }
   }
+
   for (const gMap of batchMetaByGrade.values()) {
     const sortedBatches = Array.from(gMap.entries()).sort((a, b) =>
       a[1].earliestAt !== b[1].earliestAt
@@ -171,28 +206,60 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  for (const nMap of batchMetaByNode.values()) {
+    const sortedBatches = Array.from(nMap.entries()).sort((a, b) =>
+      a[1].earliestAt !== b[1].earliestAt
+        ? a[1].earliestAt.localeCompare(b[1].earliestAt)
+        : a[0].localeCompare(b[0])
+    );
+    sortedBatches.forEach(([bKey, meta], idx) => {
+      nMap.set(bKey, { earliestAt: meta.earliestAt, round: idx + 1 });
+    });
+  }
+
   const allActivePublished = rawPublished.map((ex) => {
     const gKey = ex.grade || '__OTHER__';
     const bMeta = batchMetaByGrade.get(gKey)?.get(ex.uploadBatchKey);
+    const nKey = getTreeNodeScopeKey(ex);
+    const nMap = batchMetaByNode.get(nKey);
+    const nMeta = nMap?.get(ex.uploadBatchKey);
     return {
       ...ex,
       uploadRound: bMeta?.round || 1,
       batchUploadedAt: bMeta?.earliestAt || ex.uploadedAt,
+      nodeUploadRound: nMeta?.round || 1,
+      nodeTotalRounds: nMap?.size || 1,
+      nodeBatchUploadedAt: nMeta?.earliestAt || ex.uploadedAt,
     };
   });
 
-  // Build non-empty filter metadata per grade so UI hides empty chapters/lessons automatically
+  // Build filter & full curriculum tree metadata per grade
   const filterTree: Record<
     string,
     {
       totalCount: number;
       regularCount: number;
       periodicCount: number;
+      unclassifiedCount: number;
+      unassignedChapterRegularCount: number;
       periodicCounts: Record<PeriodicTerm, number>;
       chapters: Array<{
         chapterName: string;
         examCount: number;
         lessons: Array<{ lessonName: string; examCount: number }>;
+      }>;
+      fullChapters: Array<{
+        chapterNumber: number;
+        chapterName: string;
+        examCount: number;
+        directExamCount: number;
+        lessonsWithExamsCount: number;
+        totalLessonsCount: number;
+        lessons: Array<{
+          lessonCode: string;
+          lessonName: string;
+          examCount: number;
+        }>;
       }>;
     }
   > = {};
@@ -201,6 +268,8 @@ export async function GET(req: NextRequest) {
     const gradeExams = allActivePublished.filter((ex) => ex.grade === g);
     const regularExams = gradeExams.filter((ex) => ex.contentCategory === 'regular');
     const periodicExams = gradeExams.filter((ex) => ex.contentCategory === 'periodic');
+    const unclassifiedExams = gradeExams.filter((ex) => ex.contentCategory === 'unclassified');
+    const unassignedChapterRegularCount = regularExams.filter((ex) => !ex.chapterName).length;
 
     const periodicCounts: Record<PeriodicTerm, number> = {
       GKI: 0,
@@ -214,7 +283,6 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Group non-empty chapters & lessons ordered according to Unified Curriculum Catalog
     const catalogChapters = catalog[g] || [];
     const chapOrder = new Map<string, number>();
     const lessonOrderByChap = new Map<string, Map<string, number>>();
@@ -227,21 +295,25 @@ export async function GET(req: NextRequest) {
 
     const chapBuckets = new Map<
       string,
-      { count: number; lessons: Map<string, number> }
+      { count: number; directCount: number; lessons: Map<string, number> }
     >();
     for (const re of regularExams) {
       if (!re.chapterName) continue;
       const bucket = chapBuckets.get(re.chapterName) || {
         count: 0,
+        directCount: 0,
         lessons: new Map<string, number>(),
       };
       bucket.count++;
       if (re.lessonName) {
         bucket.lessons.set(re.lessonName, (bucket.lessons.get(re.lessonName) || 0) + 1);
+      } else {
+        bucket.directCount++;
       }
       chapBuckets.set(re.chapterName, bucket);
     }
 
+    // 1. Non-empty chapters list (backward-compatible for existing step filter & tests)
     const sortedChapters = Array.from(chapBuckets.entries())
       .filter(([, b]) => b.count > 0)
       .sort((a, b) => {
@@ -267,12 +339,79 @@ export async function GET(req: NextRequest) {
         };
       });
 
+    // 2. Full curriculum chapters & lessons tree (includes both "Đã có đề" and "Chưa có đề" lessons)
+    const fullChaptersMap = new Map<
+      string,
+      {
+        chapterNumber: number;
+        chapterName: string;
+        lessons: Array<{ lessonCode: string; lessonName: string }>;
+      }
+    >();
+
+    for (const cc of catalogChapters) {
+      fullChaptersMap.set(cc.chapterName, {
+        chapterNumber: cc.chapterNumber,
+        chapterName: cc.chapterName,
+        lessons: cc.lessons.map((l) => ({ ...l })),
+      });
+    }
+
+    for (const [cName, bucket] of chapBuckets.entries()) {
+      let entry = fullChaptersMap.get(cName);
+      if (!entry) {
+        const m = cName.match(/Chương\s*(\d+)/i);
+        entry = {
+          chapterNumber: m ? Number(m[1]) : fullChaptersMap.size + 1,
+          chapterName: cName,
+          lessons: [],
+        };
+        fullChaptersMap.set(cName, entry);
+      }
+      for (const lName of bucket.lessons.keys()) {
+        if (!entry.lessons.some((el) => el.lessonName === lName)) {
+          entry.lessons.push({
+            lessonCode: `CUSTOM_${entry.lessons.length + 1}`,
+            lessonName: lName,
+          });
+        }
+      }
+    }
+
+    const fullChapters = Array.from(fullChaptersMap.values())
+      .sort((a, b) => {
+        const oa = chapOrder.get(a.chapterName) ?? a.chapterNumber + 500;
+        const ob = chapOrder.get(b.chapterName) ?? b.chapterNumber + 500;
+        return oa !== ob ? oa - ob : a.chapterName.localeCompare(b.chapterName, 'vi');
+      })
+      .map((chap) => {
+        const bucket = chapBuckets.get(chap.chapterName);
+        const lessons = chap.lessons.map((les) => ({
+          lessonCode: les.lessonCode,
+          lessonName: les.lessonName,
+          examCount: bucket?.lessons.get(les.lessonName) || 0,
+        }));
+        const lessonsWithExamsCount = lessons.filter((l) => l.examCount > 0).length;
+        return {
+          chapterNumber: chap.chapterNumber,
+          chapterName: chap.chapterName,
+          examCount: bucket?.count || 0,
+          directExamCount: bucket?.directCount || 0,
+          lessonsWithExamsCount,
+          totalLessonsCount: lessons.length,
+          lessons,
+        };
+      });
+
     filterTree[g] = {
       totalCount: gradeExams.length,
       regularCount: regularExams.length,
       periodicCount: periodicExams.length,
+      unclassifiedCount: unclassifiedExams.length,
+      unassignedChapterRegularCount,
       periodicCounts,
       chapters: sortedChapters,
+      fullChapters,
     };
   }
 
