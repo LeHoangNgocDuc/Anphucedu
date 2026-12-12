@@ -189,7 +189,7 @@ export async function analyzeDocxBeforeImport(
       periodicTerm: null,
       chapterName: null,
       lessonName: null,
-      durationMinutes: 60,
+      durationMinutes: 90,
       totalPoints: 0,
       objectivePoints: 0,
       sectionCount: 0,

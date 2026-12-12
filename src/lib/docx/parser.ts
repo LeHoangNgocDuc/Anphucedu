@@ -1195,7 +1195,7 @@ export async function parseStandardizedDocx(
   let grade = '';
   let semester = 'Chưa phân loại';
   let topic = 'Chưa phân loại';
-  let durationMinutes = 60;
+  let durationMinutes = 90;
   let schoolHeader = '';
   let teacherNote = '';
   const collectedHeaderLines: string[] = [];
@@ -1232,7 +1232,7 @@ export async function parseStandardizedDocx(
 
     const durMatch =
       txt.match(/\[\s*THỜI\s*GIAN\s*:\s*(\d{1,3})/i) ||
-      txt.match(/Thời\s*gian(?:\s*làm\s*bài)?\s*[:\-]?\s*(\d{2,3})\s*phút/i);
+      txt.match(/Thời\s*gian(?:\s*làm\s*bài)?\s*[:\-]?\s*\$?(\d{2,3})\$?\s*phút/i);
     if (durMatch) {
       const mins = Number(durMatch[1]);
       if (mins >= 5 && mins <= 300) durationMinutes = mins;

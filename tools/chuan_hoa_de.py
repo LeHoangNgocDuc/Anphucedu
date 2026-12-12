@@ -42,6 +42,7 @@ DEFAULT_SRC_DIR = PROJECT_ROOT / "1. De"
 DEFAULT_DST_DIR = PROJECT_ROOT / "2. De chuan hoa"
 DEFAULT_ARCHIVE_DIR = PROJECT_ROOT / "3. Da chuan hoa"
 STATE_FILE = SCRIPT_DIR / ".chuan_hoa_state.json"
+EXAM_DURATION_MINUTES = 90  # Thời gian làm bài mặc định của mọi đề
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
@@ -1904,6 +1905,39 @@ def standardize_docx_bytes(
             body.insert(0, p_el)
             stats["added_exam_code_tag"] = True
 
+        # 4b. Thời gian làm bài của mọi đề luôn là 90 phút: sửa các dòng/nhãn thời gian có sẵn và thêm [THỜI GIAN: 90] nếu thiếu
+        has_time_tag = False
+        for t_el in root.iter(f"{{{W_NS}}}t"):
+            if not t_el.text:
+                continue
+            new_txt = t_el.text
+            if re.search(r"\[\s*THỜI\s*GIAN\s*:", new_txt, flags=re.IGNORECASE):
+                new_txt = re.sub(
+                    r"(\[\s*THỜI\s*GIAN\s*:\s*)\$?\d{1,3}\$?", r"\g<1>90", new_txt, flags=re.IGNORECASE
+                )
+                has_time_tag = True
+            new_txt = re.sub(
+                r"(Thời\s*gian(?:\s*làm\s*bài)?\s*[:\-]?\s*)\$?\d{2,3}\$?(\s*phút)",
+                r"\g<1>$90$\g<2>",
+                new_txt,
+                flags=re.IGNORECASE,
+            )
+            if new_txt != t_el.text:
+                t_el.text = new_txt
+                t_el.set(XML_SPACE, "preserve")
+        if not has_time_tag:
+            tp_el = ET.Element(f"{{{W_NS}}}p")
+            tr_el = ET.SubElement(tp_el, f"{{{W_NS}}}r")
+            tr_pr = ET.SubElement(tr_el, f"{{{W_NS}}}rPr")
+            tsz = ET.SubElement(tr_pr, f"{{{W_NS}}}sz")
+            tsz.set(f"{{{W_NS}}}val", "20")
+            tcol = ET.SubElement(tr_pr, f"{{{W_NS}}}color")
+            tcol.set(f"{{{W_NS}}}val", "475569")
+            tt_el = ET.SubElement(tr_el, f"{{{W_NS}}}t")
+            tt_el.text = f"[THỜI GIAN: {EXAM_DURATION_MINUTES}]"
+            body.insert(0, tp_el)
+            stats["added_duration_tag"] = True
+
         new_doc_xml = ET.tostring(root, encoding="utf-8", xml_declaration=True)
 
         # 5. Dọn sạch các tệp word/media/* và word/embeddings/* không còn được tham chiếu trong document.xml / header / footer
@@ -2072,7 +2106,7 @@ def main() -> int:
         archive_target = (archive_dir / src_rel_prefix / rel).resolve()
 
         raw_bytes = src_path.read_bytes()
-        digest = sha256_bytes(raw_bytes) + "_v4_no_equiv_6_12"
+        digest = sha256_bytes(raw_bytes) + "_v5_90min"
 
         if not args.force and processed_map.get(str(rel)) == digest and dst_path.exists():
             print(f"[BỎ QUA - ĐÃ CHUẨN HÓA] {rel}")

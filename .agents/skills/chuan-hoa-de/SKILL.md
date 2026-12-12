@@ -34,8 +34,16 @@ python -X utf8 tools/chuan_hoa_de.py --src "1. De\<duong_dan_thu_muc_con>" --dst
 - Nếu có file bị `[LỖI]`, giữ nguyên file lỗi đó trong `1. De` để giáo viên kiểm tra và báo rõ tên file + nguyên nhân lỗi.
 - Sau khi di chuyển xong toàn bộ file trong một thư mục con của `1. De`, tự động dọn các thư mục con rỗng trong `1. De` (giữ nguyên bản thân thư mục gốc `1. De` luôn sẵn sàng nhận lô đề mới).
 
-## 4. Kiểm tra bắt buộc sau khi chạy
+## 4. Thời gian làm bài: luôn 90 phút
+
+- Mọi đề sau chuẩn hóa **luôn có thời gian làm bài = 90 phút**, bất kể file gốc ghi bao nhiêu phút (hoặc không ghi).
+- `tools/chuan_hoa_de.py` tự sửa dòng `Thời gian làm bài: N phút` (kể cả dạng `$N$ phút`) và nhãn `[THỜI GIAN: N]` thành 90; nếu đề chưa có nhãn thì tự thêm `[THỜI GIAN: 90]` ở đầu đề. Hằng số: `EXAM_DURATION_MINUTES = 90`.
+- Bộ đọc DOCX (`src/lib/docx/parser.ts`) cũng mặc định 90 phút khi không tìm thấy thời gian.
+- Chỉ đổi khi giáo viên yêu cầu rõ một đề cụ thể khác (sửa trong trang quản trị, không sửa trong skill).
+
+## 5. Kiểm tra bắt buộc sau khi chạy
 
 1. Xác nhận 0 dấu tương đương (`\Leftrightarrow`, `\leftrightarrow`, `⇔`) còn sót trong file chuẩn hóa ở `2. De chuan hoa`.
 2. Xác nhận các khối `\begin{tikzpicture}...\end{tikzpicture}` biên dịch thành công bằng `compileTikzToSvg()` trong `src/lib/tikz-to-svg.ts`.
 3. Xác nhận toàn bộ file & thư mục con đã chuẩn hóa trong `1. De` đã được chuyển gọn sang `3. Da chuan hoa`.
+4. Xác nhận mỗi đề chuẩn hóa có `[THỜI GIAN: 90]` (hoặc dòng `Thời gian làm bài: $90$ phút`).
