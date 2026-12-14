@@ -2,7 +2,7 @@ import { metric } from '@vercel/functions';
 import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getStudentSession } from '@/lib/auth';
-import { getDb } from '@/lib/db';
+import { bumpCatalogVersion, getDb } from '@/lib/db';
 import { gradeObjectiveQuestion } from '@/lib/grading';
 import {
   DEFAULT_SHORT_ANSWER_CONFIG,
@@ -257,6 +257,7 @@ export async function POST(
 
   metric('attempts.submitted', 1, { outcome: 'success' });
   metric('attempts.submit_duration_ms', performance.now() - startedPerf);
+  await bumpCatalogVersion();
 
   const canViewScore =
     String(attempt.score_release_mode) === 'immediate' ||

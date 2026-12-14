@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getTeacherSession } from '@/lib/auth';
-import { getDb, getSystemSettings, writeAuditLog } from '@/lib/db';
+import { bumpCatalogVersion, getDb, getSystemSettings, writeAuditLog } from '@/lib/db';
 import { normalizeClassCode, type ScoringPolicy } from '@/lib/integration';
 
 export async function GET() {
@@ -147,6 +147,8 @@ export async function POST(req: NextRequest) {
     details: { targetClasses, dueAt, scoringPolicy, isRequired },
   });
 
+  await bumpCatalogVersion();
+
   return NextResponse.json({ ok: true, assignedCount: targetClasses.length });
 }
 
@@ -174,6 +176,8 @@ export async function DELETE(req: NextRequest) {
     targetId: id,
     summary: `Gỡ phân công giao đề ${id}`,
   });
+
+  await bumpCatalogVersion();
 
   return NextResponse.json({ ok: true });
 }

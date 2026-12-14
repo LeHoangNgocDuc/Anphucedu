@@ -2,7 +2,7 @@ import { metric } from '@vercel/functions';
 import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getTeacherSession } from '@/lib/auth';
-import { getDb, getSystemSettings, writeAuditLog } from '@/lib/db';
+import { bumpCatalogVersion, getDb, getSystemSettings, writeAuditLog } from '@/lib/db';
 import { blocksToPlainText } from '@/lib/docx/parser';
 import { sha256Hex } from '@/lib/storage';
 import type {
@@ -552,6 +552,7 @@ export async function PUT(
     versioned: shouldCreateNewVersion ? 'new_version' : 'in_place',
   });
   metric('exams.content_save_latency_ms', performance.now() - startedAt);
+  await bumpCatalogVersion();
 
   return NextResponse.json({
     ok: true,

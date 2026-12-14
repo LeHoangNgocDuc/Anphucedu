@@ -1,4 +1,5 @@
 import { createClient, type Client } from '@libsql/client';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -377,6 +378,7 @@ const SCHEMA_STATEMENTS: string[] = [
     scoring_policy TEXT NOT NULL DEFAULT 'highest',
     is_required INTEGER NOT NULL DEFAULT 1,
     is_active INTEGER NOT NULL DEFAULT 1,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
     note TEXT,
     created_by TEXT NOT NULL DEFAULT 'giaovien',
     created_at TEXT NOT NULL,
@@ -385,6 +387,17 @@ const SCHEMA_STATEMENTS: string[] = [
     FOREIGN KEY (exam_id) REFERENCES exams(id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_exam_assignments_class ON exam_assignments(target_class, is_active)`,
+  `CREATE TABLE IF NOT EXISTS exam_exemptions (
+    id TEXT PRIMARY KEY,
+    exam_id TEXT NOT NULL,
+    external_student_id TEXT NOT NULL,
+    reason TEXT,
+    created_by TEXT NOT NULL DEFAULT 'giaovien',
+    created_at TEXT NOT NULL,
+    UNIQUE(exam_id, external_student_id),
+    FOREIGN KEY (exam_id) REFERENCES exams(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_exemptions_student ON exam_exemptions(external_student_id, exam_id)`,
 ];
 
 const EXAMS_COLUMN_MIGRATIONS: Array<{ col: string; def: string }> = [
@@ -442,6 +455,15 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
      ON students(external_student_id)
      WHERE external_student_id IS NOT NULL`
   );
+
+  // 1c. Non-destructive is_pinned migration on exam_assignments
+  const assignColsRes = await client.execute(`PRAGMA table_info(exam_assignments)`);
+  const assignCols = new Set(assignColsRes.rows.map((r) => String(r.name)));
+  if (!assignCols.has('is_pinned')) {
+    await client.execute(
+      `ALTER TABLE exam_assignments ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0`
+    );
+  }
 
   // 2. Fix any previously imported rubric_image assets so students can see solution figures after submitting
   await client.execute({
@@ -745,6 +767,32 @@ export async function updateSystemSettings(partial: Partial<SystemSettings>): Pr
     args: ['global', JSON.stringify(next), new Date().toISOString()],
   });
   return next;
+}
+
+export async function getCatalogVersion(): Promise<string> {
+  const db = await getDb();
+  const res = await db.execute({
+    sql: `SELECT value_json FROM system_settings WHERE key = 'catalog_version' LIMIT 1`,
+    args: [],
+  });
+  if (res.rows.length === 0) return 'v1';
+  try {
+    return String(JSON.parse(String(res.rows[0].value_json)) || 'v1');
+  } catch {
+    return String(res.rows[0].value_json || 'v1');
+  }
+}
+
+export async function bumpCatalogVersion(): Promise<string> {
+  const db = await getDb();
+  const nextVer = `${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  await db.execute({
+    sql: `INSERT INTO system_settings (key, value_json, updated_at)
+          VALUES ('catalog_version', ?, ?)
+          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+    args: [JSON.stringify(nextVer), new Date().toISOString()],
+  });
+  return nextVer;
 }
 
 export async function writeAuditLog(params: {

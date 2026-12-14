@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getTeacherSession } from '@/lib/auth';
-import { getDb, writeAuditLog } from '@/lib/db';
+import { bumpCatalogVersion, getDb, writeAuditLog } from '@/lib/db';
 
 export async function GET(
   _req: NextRequest,
@@ -205,5 +205,6 @@ export async function PATCH(
     summary: `Giáo viên chấm điểm thủ công bài làm (Tổng điểm mới: ${totalScore})`,
   });
 
+  await bumpCatalogVersion();
   return NextResponse.json({ ok: true, totalScore });
 }

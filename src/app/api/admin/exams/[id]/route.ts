@@ -1,7 +1,7 @@
 import { metric } from '@vercel/functions';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getTeacherSession } from '@/lib/auth';
-import { getDb, upsertCurriculumEntry, writeAuditLog } from '@/lib/db';
+import { bumpCatalogVersion, getDb, upsertCurriculumEntry, writeAuditLog } from '@/lib/db';
 import {
   PERIODIC_TERM_LABELS,
   type ContentBlock,
@@ -497,6 +497,7 @@ export async function PATCH(
       targetId: id,
       summary: `Giáo viên đã kiểm tra và công khai đề "${exam.title}"`,
     });
+    await bumpCatalogVersion();
     metric('exams.admin_updated', 1, { action: 'publish' });
     return NextResponse.json({ ok: true });
   }
@@ -681,6 +682,7 @@ export async function PATCH(
     summary: `Cập nhật thông tin đề "${nextTitle}" (Trạng thái: ${nextStatus})`,
   });
 
+  await bumpCatalogVersion();
   metric('exams.admin_updated', 1, { action: 'metadata' });
   return NextResponse.json({ ok: true });
 }
