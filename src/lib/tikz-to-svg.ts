@@ -469,6 +469,86 @@ export function extractTikzBlocksFromText(text: string): Array<
   return out;
 }
 
+/** Tìm vị trí ngoặc nhọn đóng tương ứng với ngoặc mở tại vị trí `open`. */
+function findMatchingBrace(s: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < s.length; i++) {
+    if (s[i] === '{') depth++;
+    else if (s[i] === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function expandForeachList(listRaw: string): string[] | null {
+  const items = listRaw
+    .split(',')
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0);
+  const dotsIdx = items.findIndex((x) => x === '...' || x === '\\ldots' || x === '\\dots');
+  if (dotsIdx < 0) return items;
+  if (dotsIdx === 0 || dotsIdx === items.length - 1) return null;
+  const first = parseFloat(items[0]);
+  const prev = parseFloat(items[dotsIdx - 1]);
+  const last = parseFloat(items[items.length - 1]);
+  if (![first, prev, last].every(Number.isFinite)) return null;
+  let step = dotsIdx >= 2 ? prev - parseFloat(items[dotsIdx - 2]) : last >= first ? 1 : -1;
+  if (!Number.isFinite(step) || step === 0) step = 1;
+  const out: string[] = [];
+  const head = items.slice(0, dotsIdx);
+  out.push(...head);
+  let v = prev + step;
+  let guard = 0;
+  while ((step > 0 ? v <= last + 1e-9 : v >= last - 1e-9) && guard++ < 400) {
+    out.push(String(Number(v.toFixed(6))));
+    v += step;
+  }
+  return out;
+}
+
+/** Khai triển `\foreach \x in {a,b,...,c} { ... }` thành các lệnh vẽ lặp lại. */
+function expandTikzForeach(src: string): string {
+  let text = src;
+  for (let round = 0; round < 6; round++) {
+    const idx = text.indexOf('\\foreach');
+    if (idx < 0) break;
+    const head = text.slice(idx).match(/^\\foreach\s*\\([A-Za-z]+)\s*in\s*/);
+    if (!head) break;
+    const varName = head[1];
+    const listOpen = idx + head[0].length;
+    if (text[listOpen] !== '{') break;
+    const listClose = findMatchingBrace(text, listOpen);
+    if (listClose < 0) break;
+    const values = expandForeachList(text.slice(listOpen + 1, listClose));
+    let bodyStart = listClose + 1;
+    while (/\s/.test(text[bodyStart] || '')) bodyStart++;
+    let body: string;
+    let bodyEnd: number;
+    if (text[bodyStart] === '{') {
+      const close = findMatchingBrace(text, bodyStart);
+      if (close < 0) break;
+      body = text.slice(bodyStart + 1, close);
+      bodyEnd = close + 1;
+    } else {
+      const semi = text.indexOf(';', bodyStart);
+      if (semi < 0) break;
+      body = text.slice(bodyStart, semi + 1);
+      bodyEnd = semi + 1;
+    }
+    const re = new RegExp(`\\\\${varName}(?![A-Za-z])`, 'g');
+    const expanded = (values || [])
+      .map((v) => {
+        const b = body.replace(re, v);
+        return b.trim().endsWith(';') ? b : `${b.trim()};`;
+      })
+      .join('\n');
+    text = `${text.slice(0, idx)}${expanded}${text.slice(bodyEnd)}`;
+  }
+  return text;
+}
+
 export function compileTikzToSvg(rawCode: string): TikzCompileResult | null {
   if (!rawCode || !rawCode.includes('tikzpicture')) return null;
 
@@ -488,18 +568,29 @@ export function compileTikzToSvg(rawCode: string): TikzCompileResult | null {
   const bodyStr = fullBodyMatch[2] || '';
 
   let unitPx = 56; // 1 TikZ cm = 56 SVG px
-  const scaleMatch = envOpts.match(/scale\s*=\s*([-\d.]+)/i);
+  const scaleMatch = envOpts.match(/(?<![xy]\s*)scale\s*=\s*([-\d.]+)/i);
   if (scaleMatch) {
     const s = parseFloat(scaleMatch[1]);
     if (Number.isFinite(s) && s > 0.1 && s <= 8) {
       unitPx = 56 * s;
     }
   }
+  // Tùy chọn x=0.83cm, y=0.8cm: tỉ lệ riêng cho từng trục (mặc định 1cm)
+  const parseAxisUnit = (axis: 'x' | 'y'): number => {
+    const m = envOpts.match(new RegExp(`(?:^|[,\\s])${axis}\\s*=\\s*([-\\d.]+)\\s*(cm|mm|pt)?`, 'i'));
+    if (!m) return 1;
+    const v = parseFloat(m[1]);
+    if (!Number.isFinite(v) || v <= 0) return 1;
+    const unit = (m[2] || 'cm').toLowerCase();
+    return unit === 'mm' ? v / 10 : unit === 'pt' ? v / 28.45 : v;
+  };
+  const axisScaleX = parseAxisUnit('x');
+  const axisScaleY = parseAxisUnit('y');
 
   const coords = new Map<string, Pt>(); // stored in TikZ math coordinates (y up)
   const toSvg = (p: Pt): Pt => ({
-    x: Number((p.x * unitPx).toFixed(2)),
-    y: Number((-p.y * unitPx).toFixed(2)),
+    x: Number((p.x * axisScaleX * unitPx).toFixed(2)),
+    y: Number((-p.y * axisScaleY * unitPx).toFixed(2)),
   });
 
   // Track bounding box in SVG pixel space
@@ -700,6 +791,20 @@ export function compileTikzToSvg(rawCode: string): TikzCompileResult | null {
     .replace(
       /\\tkzMarkSegments?\s*(\[[^\]]*\])?\s*\(([^)]+)\)\s*;?/g,
       (_, opts, pts) => `__TKZ_MARK_SEG__${opts || ''}(${pts});`
+    );
+
+  // Mở rộng \foreach và tách nhãn node đặt ngay sau circle trước khi chia câu lệnh
+  normalizedBody = expandTikzForeach(normalizedBody)
+    .replace(
+      /(\\(?:fill|draw|filldraw)(?:\s*\[[^\]]*\])?)\s*(\([^)]*\))\s*circle\s*(\([^)]*\))\s*node\s*(?:\[([^\]]*)\])?\s*\{([^{}]*)\}/g,
+      (_m, cmd, pt, rad, nOpts, label) =>
+        `${cmd} ${pt} circle ${rad}; \\node[${String(nOpts || 'above').replace(/=\s*[-\d.]+\s*(?:pt|cm|mm)?/g, '')}] at ${pt} {${label}}`
+    )
+    // Nhãn node đặt ngay sau điểm cuối của đường vẽ: `\draw (a) -- (b) node[below] {$x$};`
+    .replace(
+      /(\\draw(?:\s*\[[^\]]*\])?[^;{}]*?--\s*)(\([^)]*\))\s*node\s*(\[[^\]]*\])?\s*\{([^{}]*)\}\s*;/g,
+      (_m, pre, pt, nOpts, label) =>
+        `${pre}${pt}; \\node${nOpts ? nOpts.replace(/=\s*[-\d.]+\s*(?:pt|cm|mm)?/g, '') : '[below]'} at ${pt} {${label}};`
     );
 
   // Split statements by semicolon (ignoring semicolons inside {...})
