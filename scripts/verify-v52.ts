@@ -26,9 +26,9 @@ async function check(num: number, title: string, fn: () => void | Promise<void>)
   try {
     await fn();
     passed++;
-    console.log(`[PASS ${num}/18] ${title}`);
+    console.log(`[PASS ${num}/22] ${title}`);
   } catch (err) {
-    console.error(`[FAIL ${num}/18] ${title}:`, err);
+    console.error(`[FAIL ${num}/22] ${title}:`, err);
     throw err;
   }
 }
@@ -529,7 +529,107 @@ async function run() {
     assert.notEqual(beforeVer, afterVer);
   });
 
-  console.log(`\nALL ${passed}/18 V5.2 ACCEPTANCE TESTS PASSED! (Elapsed perf for 150 exams: ${elapsedMs.toFixed(1)}ms)`);
+  // Grade 9 -> ['9', 'TS10'] & Grade 12 -> ['12', 'TNTHPT'] tests
+  await seedExam(db, {
+    id: 'ex_ts10_1',
+    code: 'TS10-2026-1',
+    title: 'Đề thi thử Tuyển sinh vào 10 - Đề 1',
+    grade: 'TS10',
+    category: 'unclassified' as 'regular',
+    createdAt: '2026-12-01T08:00:00.000Z',
+  });
+  await seedExam(db, {
+    id: 'ex_12_reg1',
+    code: 'T12-C1-B1-1',
+    title: 'Tính đơn điệu hàm số - Đề 1',
+    grade: '12',
+    category: 'regular',
+    chapterName: 'Chương 1: Ứng dụng đạo hàm',
+    lessonName: 'Bài 1: Tính đơn điệu',
+    createdAt: '2026-12-01T08:00:00.000Z',
+  });
+  await seedExam(db, {
+    id: 'ex_tnthpt_1',
+    code: 'TNTHPT-2026-1',
+    title: 'Đề minh họa TN THPT Quốc gia - Đề 1',
+    grade: 'TNTHPT',
+    category: 'unclassified' as 'regular',
+    createdAt: '2026-12-02T08:00:00.000Z',
+  });
+
+  const stu9a = await upsertLinkedStudent({ externalStudentId: 'ST_G9_A1', fullName: 'Học sinh 9A', className: '9A' });
+  const stu9b = await upsertLinkedStudent({ externalStudentId: 'ST_G9_B1', fullName: 'Học sinh 9B', className: '9B' });
+  await upsertLinkedStudent({ externalStudentId: 'ST_G12_A1', fullName: 'Học sinh 12A', className: '12A' });
+
+  await seedAttempt(db, {
+    attemptId: 'att_ts10_9a',
+    studentDbId: stu9a.id,
+    studentCode: 'ST_G9_A1',
+    studentName: 'Học sinh 9A',
+    className: '9A',
+    examId: 'ex_ts10_1',
+    score10: 9.2,
+    submittedAt: '2026-12-10T08:00:00.000Z',
+  });
+  await seedAttempt(db, {
+    attemptId: 'att_ts10_9b',
+    studentDbId: stu9b.id,
+    studentCode: 'ST_G9_B1',
+    studentName: 'Học sinh 9B',
+    className: '9B',
+    examId: 'ex_ts10_1',
+    score10: 8.4,
+    submittedAt: '2026-12-10T08:30:00.000Z',
+  });
+
+  const tree9WithTs10 = await computeStudentExamTree('ST_G9_A1', { gradeOverride: '9', classOverride: '9A' });
+  const tree12WithTn = await computeStudentExamTree('ST_G12_A1', { gradeOverride: '12', classOverride: '12A' });
+  const tree6After = await computeStudentExamTree('ST_G6_1', { gradeOverride: '6', classOverride: '6A' });
+  const detail9Ts10 = await computeStudentExamDetail('ST_G9_A1', 'ex_ts10_1', { gradeOverride: '9', classOverride: '9A' });
+
+  await check(19, 'Học sinh lớp 9 tự động thấy đề Toán 9 VÀ đề luyện thi TS10 (không thấy 12/TNTHPT)', () => {
+    assert.deepEqual(tree9WithTs10.student?.allowedGrades, ['9', 'TS10']);
+    assert.equal(tree9WithTs10.tree.specialTracks?.length, 1);
+    assert.equal(tree9WithTs10.tree.specialTracks?.[0].grade, 'TS10');
+    assert.equal(tree9WithTs10.tree.specialTracks?.[0].exams[0].examId, 'ex_ts10_1');
+    assert.equal(tree9WithTs10.tree.specialTracks?.[0].exams[0].statusCode, 'done');
+    const allIds9 = [
+      ...tree9WithTs10.tree.regular.flatMap((c) => c.lessons.flatMap((l) => l.exams.map((e) => e.examId))),
+      ...tree9WithTs10.tree.periodic.map((p) => p.exams.map((e) => e.examId)).flat(),
+      ...(tree9WithTs10.tree.specialTracks || []).flatMap((t) => t.exams.map((e) => e.examId)),
+    ];
+    assert.ok(!allIds9.includes('ex_tnthpt_1'));
+    assert.ok(!allIds9.includes('ex_12_reg1'));
+  });
+
+  await check(20, 'Học sinh lớp 12 tự động thấy đề Toán 12 VÀ đề luyện thi TNTHPTQG (không thấy 9/TS10)', () => {
+    assert.deepEqual(tree12WithTn.student?.allowedGrades, ['12', 'TNTHPT']);
+    assert.equal(tree12WithTn.tree.regular.length, 1);
+    assert.equal(tree12WithTn.tree.specialTracks?.length, 1);
+    assert.equal(tree12WithTn.tree.specialTracks?.[0].grade, 'TNTHPT');
+    assert.equal(tree12WithTn.tree.specialTracks?.[0].exams[0].examId, 'ex_tnthpt_1');
+    const ids12 = [
+      ...tree12WithTn.tree.regular.flatMap((c) => c.lessons.flatMap((l) => l.exams.map((e) => e.examId))),
+      ...(tree12WithTn.tree.specialTracks || []).flatMap((t) => t.exams.map((e) => e.examId)),
+    ];
+    assert.ok(ids12.includes('ex_12_reg1'));
+    assert.ok(ids12.includes('ex_tnthpt_1'));
+    assert.ok(!ids12.includes('ex_ts10_1'));
+  });
+
+  await check(21, 'Học sinh khối khác (khối 6) KHÔNG thấy đề TS10 hoặc TNTHPTQG', () => {
+    assert.deepEqual(tree6After.student?.allowedGrades, ['6']);
+    assert.equal(tree6After.tree.specialTracks?.length, 0);
+    assert.equal(tree6After.dashboard?.totalExams, 1);
+  });
+
+  await check(22, 'Học sinh lớp 9 làm đề TS10 được tính xếp hạng khối 9 + TS10 chính xác', () => {
+    assert.equal(detail9Ts10.gradeRank?.insufficientData, false);
+    assert.equal(detail9Ts10.gradeRank?.rank, 1);
+    assert.equal(detail9Ts10.gradeRank?.totalEligible, 2);
+  });
+
+  console.log(`\nALL ${passed}/22 V5.2/V5.3.2 ACCEPTANCE TESTS PASSED! (Elapsed perf for 150 exams: ${elapsedMs.toFixed(1)}ms)`);
 }
 
 run()

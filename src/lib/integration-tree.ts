@@ -111,6 +111,26 @@ export function extractGradeFromClassName(className: string, fallbackGrade?: str
   return normalizeGradeCode('', className);
 }
 
+export function getAllowedGradesForStudent(primaryGrade: string): string[] {
+  const g = normalizeGradeCode(primaryGrade);
+  if (g === '9') return ['9', 'TS10'];
+  if (g === '12') return ['12', 'TNTHPT'];
+  return g ? [g] : [];
+}
+
+function isPeerInExamGradeCohort(
+  peerGrade: string,
+  examGrade: string,
+  myPrimaryGrade: string
+): boolean {
+  if (examGrade === 'TS10') return peerGrade === '9' || peerGrade === 'TS10';
+  if (examGrade === 'TNTHPT') return peerGrade === '12' || peerGrade === 'TNTHPT';
+  const target = examGrade || myPrimaryGrade;
+  if (target === '9') return peerGrade === '9' || peerGrade === 'TS10';
+  if (target === '12') return peerGrade === '12' || peerGrade === 'TNTHPT';
+  return peerGrade === target;
+}
+
 function toScaled10(total: number, max: number): number {
   const safeMax = max > 0 ? max : 10;
   return Number(((total / safeMax) * 10).toFixed(2));
@@ -298,7 +318,15 @@ export async function computeStudentExamTree(
       recommendedExams: [],
       allCompleted: false,
       autoExpandNodeKey: null,
-      tree: { grade: overrideGrade || '', gradeLabel: '', regular: [], periodic: [], unclassified: [] },
+      tree: {
+        grade: overrideGrade || '',
+        gradeLabel: '',
+        displayTitle: '',
+        regular: [],
+        periodic: [],
+        specialTracks: [],
+        unclassified: [],
+      },
       chapterStats: [],
       scoreTimeline: [],
       highlights: { recentExams: [], bestExams: [], reviewNeededExams: [] },
@@ -323,6 +351,15 @@ export async function computeStudentExamTree(
   }
 
   const authoritativeGrade = extractGradeFromClassName(authoritativeClass, overrideGrade);
+  const allowedGrades = getAllowedGradesForStudent(authoritativeGrade);
+  const allowedGradeSet = new Set(allowedGrades);
+  const assignTargets = Array.from(
+    new Set([
+      ...(authoritativeClass ? [authoritativeClass] : []),
+      ...(authoritativeGrade === '9' ? ['TS10'] : []),
+      ...(authoritativeGrade === '12' ? ['TNTHPT'] : []),
+    ])
+  );
 
   const [catalogVersion, catalog, allPublishedRes, assignRes, exemptRes, myAttemptsRes] =
     await Promise.all([
@@ -362,12 +399,12 @@ export async function computeStudentExamTree(
               WHERE e.status = 'published'`,
         args: [],
       }),
-      authoritativeClass
+      assignTargets.length > 0
         ? db.execute({
             sql: `SELECT exam_id, target_class, due_at, scoring_policy, is_required, is_pinned, note
                   FROM exam_assignments
-                  WHERE target_class = ? AND is_active = 1`,
-            args: [authoritativeClass],
+                  WHERE target_class IN (${assignTargets.map(() => '?').join(',')}) AND is_active = 1`,
+            args: assignTargets,
           })
         : Promise.resolve({ rows: [] }),
       db.execute({
@@ -398,17 +435,25 @@ export async function computeStudentExamTree(
       scoringPolicy: ScoringPolicy;
       isRequired: boolean;
       isPinned: boolean;
+      targetClass: string;
     }
   >();
   for (const r of assignRes.rows) {
+    const exIdKey = String(r.exam_id);
+    const tc = normalizeClassCode(String(r.target_class || ''));
+    const existingAsg = assignByExam.get(exIdKey);
+    if (existingAsg && existingAsg.targetClass === authoritativeClass && tc !== authoritativeClass) {
+      continue;
+    }
     const polRaw = String(r.scoring_policy || 'highest');
     const scoringPolicy: ScoringPolicy =
       polRaw === 'latest' || polRaw === 'first' ? polRaw : 'highest';
-    assignByExam.set(String(r.exam_id), {
+    assignByExam.set(exIdKey, {
       dueAt: r.due_at ? String(r.due_at) : null,
       scoringPolicy,
       isRequired: Number(r.is_required ?? 1) === 1,
       isPinned: Number(r.is_pinned ?? 0) === 1,
+      targetClass: tc,
     });
   }
 
@@ -516,7 +561,7 @@ export async function computeStudentExamTree(
         maxScore: Number(Number(r.version_total_points || 10).toFixed(2)),
       };
     })
-    .filter((ex) => ex.grade === authoritativeGrade);
+    .filter((ex) => allowedGradeSet.has(ex.grade));
 
   // Compute sequential upload rounds per grade & per leaf node ("Lần 1, Lần 2...")
   const getNodeScopeKey = (ex: (typeof gradePublishedRaw)[number]): string => {
@@ -695,9 +740,38 @@ export async function computeStudentExamTree(
     lessonCodeByChap.set(ck, lCode);
   });
 
-  const regularItems = treeItems.filter((x) => x.contentCategory === 'regular');
-  const periodicItems = treeItems.filter((x) => x.contentCategory === 'periodic');
-  const unclassifiedItems = sortLeafExams(treeItems.filter((x) => x.contentCategory === 'unclassified'));
+  const primaryItems = treeItems.filter((x) => x.grade === authoritativeGrade);
+  const regularItems = primaryItems.filter((x) => x.contentCategory === 'regular');
+  const periodicItems = primaryItems.filter((x) => x.contentCategory === 'periodic');
+  const unclassifiedItems = sortLeafExams(primaryItems.filter((x) => x.contentCategory === 'unclassified'));
+
+  const extraTrackGrades = allowedGrades.filter((g) => g !== authoritativeGrade);
+  const specialTracks = extraTrackGrades
+    .map((sg) => {
+      const exams = sortLeafExams(treeItems.filter((x) => x.grade === sg));
+      if (exams.length === 0) return null;
+      const doneCount = exams.filter((x) => x.statusCode === 'done' || x.statusCode === 'pending_release').length;
+      const scores = exams.map((x) => x.officialScore10).filter((s): s is number => typeof s === 'number');
+      const avgScore10 = scores.length
+        ? Number((scores.reduce((s, v) => s + v, 0) / scores.length).toFixed(2))
+        : null;
+      return {
+        nodeKey: `special:${sg}`,
+        grade: sg,
+        shortLabel: sg === 'TNTHPT' ? 'TNTHPTQG' : sg,
+        label:
+          sg === 'TS10'
+            ? 'Luyện thi Tuyển sinh vào 10 (TS10)'
+            : 'Luyện thi Tốt nghiệp THPT Quốc gia (TNTHPTQG)',
+        totalExams: exams.length,
+        completedExams: doneCount,
+        uncompletedExams: exams.length - doneCount,
+        progressPercent: exams.length ? Number(((doneCount / exams.length) * 100).toFixed(1)) : 0,
+        averageScore10: avgScore10,
+        exams,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
   const regularChapBuckets = new Map<
     string,
@@ -832,7 +906,7 @@ export async function computeStudentExamTree(
     ? Number(((mandatoryCompletedCount / mandatoryTotalCount) * 100).toFixed(1))
     : null;
 
-  // Chapter / Term summary stats for chart & progress bars
+  // Chapter / Term / Exam-prep summary stats for chart & progress bars
   const chapterStats = [
     ...regularNodes.map((c) => ({
       nodeKey: c.nodeKey,
@@ -852,6 +926,15 @@ export async function computeStudentExamTree(
       completedExams: p.completedExams,
       progressPercent: p.progressPercent,
       averageScore10: p.averageScore10,
+    })),
+    ...specialTracks.map((tr) => ({
+      nodeKey: tr.nodeKey,
+      label: tr.label,
+      category: 'special' as const,
+      totalExams: tr.totalExams,
+      completedExams: tr.completedExams,
+      progressPercent: tr.progressPercent,
+      averageScore10: tr.averageScore10,
     })),
   ];
 
@@ -1003,6 +1086,15 @@ export async function computeStudentExamTree(
   for (const ex of periodicItems.filter((e) => !isDoneForCount(e) && !e.isExempt && !e.isLocked)) {
     pushRec(ex, 5, 'Đề kiểm tra định kỳ theo kế hoạch ôn tập', ex.hasInProgress ? 'Tiếp tục làm' : 'Làm bài ngay');
   }
+  for (const tr of specialTracks) {
+    for (const ex of tr.exams.filter((e) => !isDoneForCount(e) && !e.isExempt && !e.isLocked)) {
+      const prepReason =
+        tr.grade === 'TS10'
+          ? 'Đề luyện thi Tuyển sinh vào 10 (dành cho lớp 9)'
+          : 'Đề luyện thi Tốt nghiệp THPT QG (dành cho lớp 12)';
+      pushRec(ex, 5, prepReason, ex.hasInProgress ? 'Tiếp tục làm' : 'Làm bài ngay');
+    }
+  }
 
   // Priority 6: Completed exams that allow retake and have lower score (< 8.5) to improve mastery
   for (const ex of [...completedReleased]
@@ -1019,7 +1111,9 @@ export async function computeStudentExamTree(
   let autoExpandNodeKey: string | null = null;
   const firstRec = recommendationsRaw[0];
   if (firstRec) {
-    if (firstRec.contentCategory === 'regular' && firstRec.chapterName) {
+    if (firstRec.grade !== authoritativeGrade && extraTrackGrades.includes(firstRec.grade)) {
+      autoExpandNodeKey = `special:${firstRec.grade}`;
+    } else if (firstRec.contentCategory === 'regular' && firstRec.chapterName) {
       autoExpandNodeKey = `chapter:${normalizeTextLoose(firstRec.chapterName)}`;
     } else if (firstRec.contentCategory === 'periodic' && firstRec.periodicTerm) {
       autoExpandNodeKey = `periodic:${firstRec.periodicTerm}`;
@@ -1028,6 +1122,8 @@ export async function computeStudentExamTree(
     autoExpandNodeKey = regularNodes[0].nodeKey;
   } else if (periodicNodes[0]) {
     autoExpandNodeKey = periodicNodes[0].nodeKey;
+  } else if (specialTracks[0]) {
+    autoExpandNodeKey = specialTracks[0].nodeKey;
   }
 
   // Historical attempts from OTHER grades (preserved safely after grade/class transitions!)
@@ -1067,6 +1163,11 @@ export async function computeStudentExamTree(
     nowIso,
   });
 
+  const displayTitle =
+    specialTracks.length > 0
+      ? `${formatGradeLabel(authoritativeGrade)} & ${specialTracks.map((t) => t.shortLabel).join(', ')}`
+      : formatGradeLabel(authoritativeGrade);
+
   return {
     linked: true,
     externalStudentId: extId,
@@ -1078,6 +1179,7 @@ export async function computeStudentExamTree(
       fullName: String(stRow.full_name),
       className: authoritativeClass,
       grade: authoritativeGrade,
+      allowedGrades,
       gradeLabel: formatGradeLabel(authoritativeGrade),
     },
     dashboard: {
@@ -1099,8 +1201,10 @@ export async function computeStudentExamTree(
     tree: {
       grade: authoritativeGrade,
       gradeLabel: formatGradeLabel(authoritativeGrade),
+      displayTitle,
       regular: regularNodes,
       periodic: periodicNodes,
+      specialTracks,
       unclassified: unclassifiedItems,
     },
     chapterStats,
@@ -1188,7 +1292,7 @@ async function computeOverallClassAndGradeRanks(params: {
   for (const r of peerAttemptsRes.rows) {
     const sClass = normalizeClassCode(String(r.student_class_name || ''));
     const sGrade = extractGradeFromClassName(sClass);
-    if (sGrade !== targetGrade) continue;
+    if (!isPeerInExamGradeCohort(sGrade, targetGrade, targetGrade)) continue;
 
     const exId = String(r.exam_id);
     const sid = String(r.student_id);
@@ -1647,7 +1751,7 @@ export async function computeStudentExamDetail(
     if (studentClass && bucket.className === studentClass) {
       classEntries.push({ studentId: sid, score: chosen.scaled10 });
     }
-    if (rankGrade && bucket.grade === rankGrade) {
+    if (rankGrade && isPeerInExamGradeCohort(bucket.grade, examGrade, targetGrade)) {
       gradeEntries.push({ studentId: sid, score: chosen.scaled10 });
     }
   }
