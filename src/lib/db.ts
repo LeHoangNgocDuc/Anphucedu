@@ -369,6 +369,22 @@ const SCHEMA_STATEMENTS: string[] = [
     created_at TEXT NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON audit_logs(created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS exam_assignments (
+    id TEXT PRIMARY KEY,
+    exam_id TEXT NOT NULL,
+    target_class TEXT NOT NULL,
+    due_at TEXT,
+    scoring_policy TEXT NOT NULL DEFAULT 'highest',
+    is_required INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    note TEXT,
+    created_by TEXT NOT NULL DEFAULT 'giaovien',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(exam_id, target_class),
+    FOREIGN KEY (exam_id) REFERENCES exams(id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_exam_assignments_class ON exam_assignments(target_class, is_active)`,
 ];
 
 const EXAMS_COLUMN_MIGRATIONS: Array<{ col: string; def: string }> = [
@@ -413,6 +429,18 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
   await client.execute(
     `CREATE INDEX IF NOT EXISTS idx_exams_classification
      ON exams(status, grade, content_category, periodic_term, chapter_name, lesson_name)`
+  );
+
+  // 1b. Non-destructive external student ID link for Google Sheets / trungtamanphuc sync
+  const studentColsRes = await client.execute(`PRAGMA table_info(students)`);
+  const studentCols = new Set(studentColsRes.rows.map((r) => String(r.name)));
+  if (!studentCols.has('external_student_id')) {
+    await client.execute(`ALTER TABLE students ADD COLUMN external_student_id TEXT`);
+  }
+  await client.execute(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_students_external_id
+     ON students(external_student_id)
+     WHERE external_student_id IS NOT NULL`
   );
 
   // 2. Fix any previously imported rubric_image assets so students can see solution figures after submitting

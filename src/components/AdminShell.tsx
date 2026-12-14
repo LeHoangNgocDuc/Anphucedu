@@ -2,6 +2,7 @@
 
 import {
   BarChart3,
+  ClipboardCheck,
   FolderUp,
   Library,
   Lock,
@@ -80,6 +81,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   const navItems = [
     { href: '/admin', label: 'Danh sách Ngân hàng đề', icon: Library, exact: true },
+    { href: '/admin/assignments', label: 'Giao đề cho lớp', icon: ClipboardCheck },
     { href: '/admin/import', label: 'Nạp đề hàng loạt & Thư mục', icon: FolderUp },
     { href: '/admin/results', label: 'Kết quả & Thống kê', icon: BarChart3 },
     { href: '/admin/settings', label: 'Cấu hình & Nhật ký', icon: Settings },
