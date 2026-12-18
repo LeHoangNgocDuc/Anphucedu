@@ -145,3 +145,49 @@ export function verifyStudentPin(pin: string, salt: string, expectedHash: string
   const { hash } = hashStudentPin(pin, salt);
   return safeCompareStrings(hash, expectedHash);
 }
+
+export interface SsoLaunchPayload {
+  kind: 'student_sso';
+  externalStudentId: string;
+  studentCode: string;
+  fullName: string;
+  className: string;
+  examId?: string | null;
+  exp: number;
+}
+
+export function verifyIntegrationApiKey(req: NextRequest): boolean {
+  const authHeader = req.headers.get('authorization') || '';
+  const bearer = authHeader.startsWith('Bearer ')
+    ? authHeader.slice('Bearer '.length).trim()
+    : '';
+  const altHeader = (req.headers.get('x-integration-key') || '').trim();
+  const provided = bearer || altHeader;
+  if (!provided) return false;
+
+  const configured =
+    process.env.INTEGRATION_API_KEY?.trim() ||
+    process.env.FOLDER_SYNC_TOKEN?.trim() ||
+    '';
+  if (
+    configured &&
+    configured !== 'CHANGE_ME_INTEGRATION_SECRET_KEY' &&
+    configured !== 'CHANGE_ME_TEACHER_DESKTOP_SYNC_TOKEN'
+  ) {
+    return safeCompareStrings(provided, configured);
+  }
+  if (!process.env.VERCEL) {
+    return safeCompareStrings(provided, 'local-integration-key-2026');
+  }
+  return false;
+}
+
+export function signSsoLaunchToken(payload: SsoLaunchPayload): string {
+  return signToken(payload);
+}
+
+export function verifySsoLaunchToken(token: string | undefined | null): SsoLaunchPayload | null {
+  const parsed = verifyToken<SsoLaunchPayload>(token);
+  if (!parsed || parsed.kind !== 'student_sso' || !parsed.externalStudentId) return null;
+  return parsed;
+}

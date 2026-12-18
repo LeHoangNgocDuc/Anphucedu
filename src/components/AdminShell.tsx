@@ -3,6 +3,7 @@
 import {
   BarChart3,
   BookOpenCheck,
+  ClipboardCheck,
   FolderUp,
   Library,
   Lock,
@@ -85,6 +86,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   const navItems = [
     { href: '/admin', label: 'Danh sách Ngân hàng đề', icon: Library, exact: true },
+    { href: '/admin/assignments', label: 'Giao đề cho lớp', icon: ClipboardCheck },
     { href: '/admin/import', label: 'Nạp đề hàng loạt & Thư mục', icon: FolderUp },
     { href: '/admin/curriculum', label: 'Chuẩn hóa PPCT', icon: BookOpenCheck },
     { href: '/admin/results', label: 'Kết quả & Thống kê', icon: BarChart3 },

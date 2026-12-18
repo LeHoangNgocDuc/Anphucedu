@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { NextResponse, type NextRequest } from 'next/server';
 import { requireTeacherOrSyncAgent } from '@/lib/auth';
-import { getDb, getSystemSettings, upsertCurriculumEntry } from '@/lib/db';
+import { bumpCatalogVersion, getDb, getSystemSettings, upsertCurriculumEntry } from '@/lib/db';
 import {
   analyzeDocxBeforeImport,
   createImportBatch,
@@ -122,6 +122,7 @@ export async function POST(req: NextRequest) {
 
     if (body.action === 'finalize_batch' && body.batchId) {
       await finalizeImportBatch(body.batchId);
+      await bumpCatalogVersion();
       const batchRes = await db.execute({
         sql: `SELECT * FROM import_batches WHERE id = ?`,
         args: [body.batchId],
@@ -346,6 +347,7 @@ export async function POST(req: NextRequest) {
   if (autoFinalize) {
     await finalizeImportBatch(batchId);
   }
+  await bumpCatalogVersion();
 
   return NextResponse.json({
     batchId,
