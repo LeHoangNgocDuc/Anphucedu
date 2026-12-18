@@ -2,6 +2,7 @@
 
 import {
   BarChart3,
+  BookOpenCheck,
   FolderUp,
   Library,
   Lock,
@@ -32,7 +33,11 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     try {
       const resp = await fetch('/api/admin/auth');
       const data = await resp.json();
-      setAuthenticated(Boolean(data.authenticated));
+      const isAuthed = Boolean(data.authenticated);
+      setAuthenticated(isAuthed);
+      if (isAuthed && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('anphuc:teacher-authenticated'));
+      }
       setTeacherName(data.username || '');
       setUsingDefaultDevPassword(Boolean(data.usingDefaultDevPassword));
       setDefaultUsernameHint(data.defaultUsernameHint || null);
@@ -81,6 +86,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const navItems = [
     { href: '/admin', label: 'Danh sách Ngân hàng đề', icon: Library, exact: true },
     { href: '/admin/import', label: 'Nạp đề hàng loạt & Thư mục', icon: FolderUp },
+    { href: '/admin/curriculum', label: 'Chuẩn hóa PPCT', icon: BookOpenCheck },
     { href: '/admin/results', label: 'Kết quả & Thống kê', icon: BarChart3 },
     { href: '/admin/settings', label: 'Cấu hình & Nhật ký', icon: Settings },
   ];

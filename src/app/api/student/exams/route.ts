@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getStudentSession } from '@/lib/auth';
 import {
   getCurriculumCatalog,
+  getCurriculumMetaMap,
   getDb,
   getSystemSettings,
 } from '@/lib/db';
@@ -14,10 +15,11 @@ import {
 
 export async function GET(req: NextRequest) {
   const startedAt = performance.now();
-  const [db, settings, catalog, studentSession] = await Promise.all([
+  const [db, settings, catalog, metaMap, studentSession] = await Promise.all([
     getDb(),
     getSystemSettings(),
     getCurriculumCatalog(),
+    getCurriculumMetaMap(),
     getStudentSession(),
   ]);
 
@@ -45,6 +47,9 @@ export async function GET(req: NextRequest) {
             e.periodic_term,
             e.chapter_name,
             e.lesson_name,
+            e.curriculum_id,
+            e.chapter_id,
+            e.lesson_id,
             e.semester,
             e.topic,
             e.duration_minutes,
@@ -127,6 +132,9 @@ export async function GET(req: NextRequest) {
         periodicTerm: r.periodic_term ? (String(r.periodic_term) as PeriodicTerm) : null,
         chapterName: r.chapter_name ? String(r.chapter_name) : null,
         lessonName: r.lesson_name ? String(r.lesson_name) : null,
+        curriculumId: r.curriculum_id ? String(r.curriculum_id) : null,
+        chapterId: r.chapter_id ? String(r.chapter_id) : null,
+        lessonId: r.lesson_id ? String(r.lesson_id) : null,
         semester: String(r.semester || ''),
         topic: String(r.topic || ''),
         durationMinutes: Number(r.duration_minutes || 60),
@@ -244,20 +252,27 @@ export async function GET(req: NextRequest) {
       unassignedChapterRegularCount: number;
       periodicCounts: Record<PeriodicTerm, number>;
       chapters: Array<{
+        chapterId?: string;
         chapterName: string;
         examCount: number;
-        lessons: Array<{ lessonName: string; examCount: number }>;
+        lessons: Array<{ lessonId?: string; lessonName: string; examCount: number }>;
       }>;
       fullChapters: Array<{
+        chapterId?: string;
         chapterNumber: number;
         chapterName: string;
+        semester?: number;
         examCount: number;
         directExamCount: number;
         lessonsWithExamsCount: number;
         totalLessonsCount: number;
         lessons: Array<{
+          lessonId?: string;
           lessonCode: string;
           lessonName: string;
+          weeks?: string;
+          periods?: number;
+          lessonType?: string;
           examCount: number;
         }>;
       }>;
@@ -343,16 +358,27 @@ export async function GET(req: NextRequest) {
     const fullChaptersMap = new Map<
       string,
       {
+        chapterId?: string;
         chapterNumber: number;
         chapterName: string;
-        lessons: Array<{ lessonCode: string; lessonName: string }>;
+        semester?: number;
+        lessons: Array<{
+          lessonId?: string;
+          lessonCode: string;
+          lessonName: string;
+          weeks?: string;
+          periods?: number;
+          lessonType?: string;
+        }>;
       }
     >();
 
     for (const cc of catalogChapters) {
       fullChaptersMap.set(cc.chapterName, {
+        chapterId: cc.chapterId,
         chapterNumber: cc.chapterNumber,
         chapterName: cc.chapterName,
+        semester: cc.semester,
         lessons: cc.lessons.map((l) => ({ ...l })),
       });
     }
@@ -387,14 +413,20 @@ export async function GET(req: NextRequest) {
       .map((chap) => {
         const bucket = chapBuckets.get(chap.chapterName);
         const lessons = chap.lessons.map((les) => ({
+          lessonId: les.lessonId,
           lessonCode: les.lessonCode,
           lessonName: les.lessonName,
+          weeks: les.weeks,
+          periods: les.periods,
+          lessonType: les.lessonType,
           examCount: bucket?.lessons.get(les.lessonName) || 0,
         }));
         const lessonsWithExamsCount = lessons.filter((l) => l.examCount > 0).length;
         return {
+          chapterId: chap.chapterId,
           chapterNumber: chap.chapterNumber,
           chapterName: chap.chapterName,
+          semester: chap.semester,
           examCount: bucket?.count || 0,
           directExamCount: bucket?.directCount || 0,
           lessonsWithExamsCount,
@@ -487,6 +519,7 @@ export async function GET(req: NextRequest) {
     exams,
     totalPublishedCount: allActivePublished.length,
     filterTree,
+    ppctMeta: metaMap,
     classList: settings.classList,
     studentSession: studentSession
       ? {

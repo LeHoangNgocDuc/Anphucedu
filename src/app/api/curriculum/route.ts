@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { requireTeacherOrSyncAgent } from '@/lib/auth';
 import {
   getCurriculumCatalog,
+  getCurriculumMetaMap,
   upsertCurriculumEntry,
   writeAuditLog,
 } from '@/lib/db';
@@ -10,10 +11,13 @@ import {
 export async function GET() {
   const startedAt = performance.now();
   try {
-    const catalog = await getCurriculumCatalog();
+    const [catalog, meta] = await Promise.all([
+      getCurriculumCatalog(),
+      getCurriculumMetaMap(),
+    ]);
     metric('curriculum.fetched', 1, { outcome: 'success' });
     metric('curriculum.latency_ms', performance.now() - startedAt);
-    return NextResponse.json({ catalog });
+    return NextResponse.json({ catalog, meta });
   } catch {
     metric('curriculum.fetched', 1, { outcome: 'error' });
     return NextResponse.json(

@@ -1,16 +1,19 @@
+import { VERIFIED_PPCT_CATALOG } from './ppct-data';
 import type {
   ContentCategory,
   CurriculumChapter,
+  CurriculumLesson,
   CurriculumMap,
   ExamClassification,
+  GradeCurriculumMeta,
   PeriodicTerm,
 } from './types';
 
 /**
- * Danh mục thống nhất chương trình Toán phổ thông (Khối 6 -> 12, chuẩn GDPT 2018).
- * Giáo viên có thể bổ sung thêm Chương/Bài mới ngay trên giao diện quản trị và lưu chung vào CSDL.
+ * Danh mục cơ sở (dùng cho các khối chưa có PPCT chính khóa đầy đủ trên đĩa: Toán 6, Toán 8, TS10, TNTHPT).
+ * Các khối đã có PPCT xác nhận (Toán 7, 9, 10, 11, 12) được nạp trực tiếp từ VERIFIED_PPCT_CATALOG.
  */
-export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
+const LEGACY_BASE_CATALOG: CurriculumMap = {
   '6': [
     {
       chapterNumber: 1,
@@ -668,7 +671,169 @@ export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
   ],
 };
 
-function stripDiacritics(s: string): string {
+function attachStableCurriculumIds(grade: string, chapters: CurriculumChapter[], verified: boolean): CurriculumChapter[] {
+  const prefix = grade === 'TS10' || grade === 'TNTHPT' ? grade : `M${grade}`;
+  return chapters.map((ch) => {
+    const chId = ch.chapterId || `${prefix}-C${String(ch.chapterNumber).padStart(2, '0')}`;
+    return {
+      ...ch,
+      chapterId: chId,
+      ppctVerified: ch.ppctVerified ?? verified,
+      lessons: ch.lessons.map((les, idx) => {
+        const cleanCode = (les.lessonCode || `L${idx + 1}`).toUpperCase().replace(/[^A-Z0-9_]/g, '');
+        return {
+          ...les,
+          lessonId: les.lessonId || `${chId}-${cleanCode}`,
+          lessonType:
+            les.lessonType ||
+            (/^BTCC|LTC/i.test(cleanCode) ? 'review' : /^HDTN/i.test(cleanCode) ? 'activity' : grade === 'TS10' || grade === 'TNTHPT' ? 'topic' : 'sgk'),
+        };
+      }),
+    };
+  });
+}
+
+export const DEFAULT_GRADE_CURRICULUM_META: Record<string, GradeCurriculumMeta> = {
+  '6': {
+    grade: '6',
+    curriculumId: 'KNTT_TOAN_6_PENDING',
+    title: 'Toán 6',
+    bookSeries: 'Kết nối tri thức với cuộc sống',
+    schoolYear: '2026-2027',
+    ppctVerified: false,
+    ppctStatusLabel: 'Chưa có PPCT được xác nhận',
+    ppctSource: 'Mục lục KNTT hiện hành (chưa có KHDH 140 tiết chính khóa trên đĩa; mới có PPCT dạy thêm 1. Toan 6.docx)',
+    warningNote: 'Giữ nguyên cấu trúc hiện hành để bảo vệ 8 đề Chương 1 đang xuất bản. Vui lòng tải lên PPCT chính thức Toán 6 để chuẩn hóa.',
+  },
+  '7': {
+    grade: '7',
+    curriculumId: 'KNTT_TOAN_7_2627',
+    title: 'Toán 7',
+    bookSeries: 'Kết nối tri thức với cuộc sống',
+    schoolYear: '2026-2027',
+    ppctVerified: true,
+    ppctStatusLabel: 'Đã xác nhận PPCT',
+    ppctSource: 'KHDH Toán 7(26-27)-chia theo tuần.pdf (140 tiết Toán, Tuần 1–35)',
+  },
+  '8': {
+    grade: '8',
+    curriculumId: 'KNTT_TOAN_8_PENDING',
+    title: 'Toán 8',
+    bookSeries: 'Kết nối tri thức với cuộc sống',
+    schoolYear: '2026-2027',
+    ppctVerified: false,
+    ppctStatusLabel: 'Chưa có PPCT được xác nhận',
+    ppctSource: 'Danh mục hiện hành (chưa có KHDH 140 tiết chính khóa trên đĩa; mới có PPCT dạy thêm 3. Toan 8.docx)',
+    warningNote: 'Chưa có PPCT được xác nhận. Không tự suy đoán SGK; giáo viên có thể tải lên tệp PPCT Toán 8.',
+  },
+  '9': {
+    grade: '9',
+    curriculumId: 'KNTT_TOAN_9_2627',
+    title: 'Toán 9',
+    bookSeries: 'Kết nối tri thức với cuộc sống',
+    schoolYear: '2026-2027',
+    ppctVerified: true,
+    ppctStatusLabel: 'Đã xác nhận PPCT',
+    ppctSource: 'KHDH Toán 9(26-27)-chia theo tuần.pdf (140 tiết Toán, Tuần 1–35)',
+  },
+  '10': {
+    grade: '10',
+    curriculumId: 'KNTT_TOAN_10_KHDH',
+    title: 'Toán 10',
+    bookSeries: 'Kết nối tri thức với cuộc sống',
+    schoolYear: '2026-2027',
+    ppctVerified: true,
+    ppctStatusLabel: 'Đã xác nhận PPCT',
+    ppctSource: 'PPCT/4. Toan 10.docx & PPCT/5. Toan THPT.docx (Bảng 5–6, Bài 1–27, Tuần 1–35)',
+  },
+  '11': {
+    grade: '11',
+    curriculumId: 'KNTT_TOAN_11_KHDH',
+    title: 'Toán 11',
+    bookSeries: 'Kết nối tri thức với cuộc sống',
+    schoolYear: '2026-2027',
+    ppctVerified: true,
+    ppctStatusLabel: 'Đã xác nhận PPCT',
+    ppctSource: 'PPCT/5. Toan THPT.docx (Bảng 3–4, Bài 1–33, Tuần 1–35; tên tiêu đề Chương theo KNTT hiện hành)',
+  },
+  '12': {
+    grade: '12',
+    curriculumId: 'KNTT_TOAN_12_KHDH',
+    title: 'Toán 12',
+    bookSeries: 'Kết nối tri thức với cuộc sống',
+    schoolYear: '2026-2027',
+    ppctVerified: true,
+    ppctStatusLabel: 'Đã xác nhận PPCT',
+    ppctSource: 'PPCT/5. Toan THPT.docx (Bảng 1–2, Bài 1–19, Tuần 1–35; tên tiêu đề Chương theo KNTT hiện hành)',
+  },
+  TS10: {
+    grade: 'TS10',
+    curriculumId: 'ANPHUC_TS10_SPEC',
+    title: 'Tuyển sinh vào 10',
+    bookSeries: 'Chuyên đề ôn thi',
+    schoolYear: '2026-2027',
+    ppctVerified: false,
+    ppctStatusLabel: 'Chưa có PPCT được xác nhận',
+    ppctSource: 'Nhóm luyện thi tuyển sinh vào lớp 10 (giữ nguyên cấu trúc chuyên đề)',
+    warningNote: 'Nhóm chuyên đề ôn thi tuyển sinh lớp 10; không thuộc PPCT SGK chính khóa.',
+  },
+  TNTHPT: {
+    grade: 'TNTHPT',
+    curriculumId: 'ANPHUC_TNTHPT_SPEC',
+    title: 'Tốt nghiệp THPT',
+    bookSeries: 'Chuyên đề ôn thi',
+    schoolYear: '2026-2027',
+    ppctVerified: false,
+    ppctStatusLabel: 'Chưa có PPCT được xác nhận',
+    ppctSource: 'Nhóm luyện thi Tốt nghiệp THPT (giữ nguyên cấu trúc chuyên đề)',
+    warningNote: 'Nhóm chuyên đề ôn thi Tốt nghiệp THPT; không thuộc PPCT SGK chính khóa.',
+  },
+};
+
+export const DEFAULT_CURRICULUM_CATALOG: CurriculumMap = {
+  '6': attachStableCurriculumIds('6', LEGACY_BASE_CATALOG['6'], false),
+  '7': attachStableCurriculumIds('7', VERIFIED_PPCT_CATALOG['7'], true),
+  '8': attachStableCurriculumIds('8', LEGACY_BASE_CATALOG['8'], false),
+  '9': attachStableCurriculumIds('9', VERIFIED_PPCT_CATALOG['9'], true),
+  '10': attachStableCurriculumIds('10', VERIFIED_PPCT_CATALOG['10'], true),
+  '11': attachStableCurriculumIds('11', VERIFIED_PPCT_CATALOG['11'], true),
+  '12': attachStableCurriculumIds('12', VERIFIED_PPCT_CATALOG['12'], true),
+  TS10: attachStableCurriculumIds('TS10', LEGACY_BASE_CATALOG.TS10, false),
+  TNTHPT: attachStableCurriculumIds('TNTHPT', LEGACY_BASE_CATALOG.TNTHPT, false),
+};
+
+export function getDefaultGradeCurriculumMeta(grade: string): GradeCurriculumMeta {
+  const norm = normalizeGradeCode(grade);
+  return (
+    DEFAULT_GRADE_CURRICULUM_META[norm] || {
+      grade: norm,
+      curriculumId: `CUSTOM_${norm}`,
+      title: norm ? `Toán ${norm}` : 'Chưa phân khối',
+      bookSeries: 'Tùy chỉnh',
+      schoolYear: '2026-2027',
+      ppctVerified: false,
+      ppctStatusLabel: 'Chưa có PPCT được xác nhận',
+      ppctSource: 'Chưa có nguồn PPCT xác nhận',
+    }
+  );
+}
+
+export function normalizeGradeCode(raw: string): string {
+  const t = (raw || '').trim().toUpperCase();
+  if (t === 'TNTHPTQG') return 'TNTHPT';
+  return t;
+}
+
+export function extractGradeFromClassName(className: string): string {
+  const upper = (className || '').trim().toUpperCase();
+  if (!upper) return '';
+  if (upper.startsWith('TS10')) return 'TS10';
+  if (upper.startsWith('TNTHPT')) return 'TNTHPT';
+  const m = upper.match(/^(1[0-2]|[6-9])\b|^(1[0-2]|[6-9])[A-Z]/);
+  return m ? m[1] || m[2] : '';
+}
+
+export function stripDiacritics(s: string): string {
   return s
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -690,6 +855,78 @@ const ROMAN_TO_INT: Record<string, number> = {
   ix: 9,
   x: 10,
 };
+
+export function resolveCurriculumIds(params: {
+  catalog: CurriculumMap;
+  grade: string;
+  chapterId?: string | null;
+  chapterName?: string | null;
+  lessonId?: string | null;
+  lessonName?: string | null;
+}): {
+  curriculumId: string;
+  chapterId: string | null;
+  chapterName: string | null;
+  lessonId: string | null;
+  lessonName: string | null;
+  exactChapterMatch: boolean;
+  exactLessonMatch: boolean;
+} {
+  const grade = normalizeGradeCode(params.grade);
+  const meta = getDefaultGradeCurriculumMeta(grade);
+  const chapters = params.catalog[grade] || [];
+
+  const targetChId = (params.chapterId || '').trim();
+  const targetChName = (params.chapterName || '').trim();
+  const targetLesId = (params.lessonId || '').trim();
+  const targetLesName = (params.lessonName || '').trim();
+
+  let matchedCh: CurriculumChapter | undefined;
+  if (targetChId) {
+    matchedCh = chapters.find((c) => c.chapterId === targetChId);
+  }
+  if (!matchedCh && targetChName) {
+    const low = targetChName.toLowerCase();
+    matchedCh = chapters.find((c) => c.chapterName.toLowerCase() === low);
+    if (!matchedCh) {
+      const m = targetChName.match(/chương\s*(i{1,3}v?|vi{0,3}|ix|x|\d{1,2})/i);
+      if (m) {
+        const cNum = ROMAN_TO_INT[m[1].toLowerCase()] || Number(m[1]);
+        matchedCh = chapters.find((c) => c.chapterNumber === cNum);
+      }
+    }
+  }
+
+  let matchedLes: CurriculumLesson | undefined;
+  if (matchedCh) {
+    if (targetLesId) {
+      matchedLes = matchedCh.lessons.find((l) => l.lessonId === targetLesId);
+    }
+    if (!matchedLes && targetLesName) {
+      const lowL = targetLesName.toLowerCase();
+      matchedLes = matchedCh.lessons.find((l) => l.lessonName.toLowerCase() === lowL);
+      if (!matchedLes) {
+        const normL = stripDiacritics(targetLesName.replace(/^Bài\s*\d+\s*[.:]\s*/i, ''));
+        if (normL.length >= 4) {
+          matchedLes = matchedCh.lessons.find((l) => {
+            const normCanon = stripDiacritics(l.lessonName.replace(/^Bài\s*\d+\s*[.:]\s*/i, ''));
+            return normCanon === normL;
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    curriculumId: meta.curriculumId,
+    chapterId: matchedCh?.chapterId || (targetChId || null),
+    chapterName: matchedCh?.chapterName || (targetChName || null),
+    lessonId: matchedLes?.lessonId || (targetLesId || null),
+    lessonName: matchedLes?.lessonName || (targetLesName || null),
+    exactChapterMatch: Boolean(matchedCh),
+    exactLessonMatch: Boolean(matchedLes),
+  };
+}
 
 /**
  * Nhận diện phân loại tự động từ Tên file + Tiêu đề + Văn bản đầu đề theo quy tắc chặt chẽ (Section 3):
@@ -729,7 +966,7 @@ export function detectExamClassification(params: {
       fullCombined
     );
   const fileCodeMatch = stem.match(
-    /^(?:[ĐDSHT]|TOAN|DE)?[_\-\s]*(1[0-2]|[6-9])[_\-\s]*C(\d{1,2})[_\-\s]*(?:B(\d{1,2})|(LTC|OTC|ONTAP))?\b/i
+    /^(?:[ĐDSHT]|TOAN|DE)?[_\-\s]*(1[0-2]|[6-9])[_\-\s]*C(\d{1,2})[_\-\s]*(?:B(\d{1,2})|(LTC|BTCC|OTC|ONTAP))?\b/i
   );
   const textGradeMatch = docCombined.match(/\b(?:TOÁN|KHỐI|LỚP)\s*(1[0-2]|[6-9])\b/i);
   const folderGradeMatch = relContext.match(/\b(?:TOÁN|TOAN|KHỐI|KHOI|LỚP|LOP)[_\-\s]*(1[0-2]|[6-9])\b/i);
@@ -783,6 +1020,7 @@ export function detectExamClassification(params: {
   }
 
   if (contentCategory === 'periodic') {
+    const meta = grade ? getDefaultGradeCurriculumMeta(grade) : null;
     return {
       subject: 'Toán',
       grade,
@@ -790,6 +1028,9 @@ export function detectExamClassification(params: {
       periodicTerm,
       chapterName: null,
       lessonName: null,
+      curriculumId: meta?.curriculumId || null,
+      chapterId: null,
+      lessonId: null,
     };
   }
 
@@ -807,13 +1048,17 @@ export function detectExamClassification(params: {
       contentCategory = 'regular';
       chapterName = foundChap.chapterName;
       if (isLtc) {
-        const ltcLesson = foundChap.lessons.find((l) => l.lessonCode.toUpperCase() === 'LTC');
+        const ltcLesson = foundChap.lessons.find((l) => {
+          const code = l.lessonCode.toUpperCase();
+          return code === 'LTC' || code === 'BTCC';
+        });
         if (ltcLesson) lessonName = ltcLesson.lessonName;
       } else if (lesNumStr) {
         const codeTarget = `B${Number(lesNumStr)}`;
+        const idxFallback = Number(lesNumStr) - 1;
         const foundLes =
           foundChap.lessons.find((l) => l.lessonCode.toUpperCase() === codeTarget) ||
-          foundChap.lessons[Number(lesNumStr) - 1];
+          (idxFallback >= 0 && idxFallback < foundChap.lessons.length ? foundChap.lessons[idxFallback] : undefined);
         if (foundLes) lessonName = foundLes.lessonName;
       }
     }
@@ -864,12 +1109,22 @@ export function detectExamClassification(params: {
     contentCategory = 'regular';
   }
 
+  const resolved = resolveCurriculumIds({
+    catalog,
+    grade,
+    chapterName,
+    lessonName,
+  });
+
   return {
     subject: 'Toán',
     grade,
     contentCategory,
     periodicTerm: null,
-    chapterName,
-    lessonName,
+    chapterName: resolved.chapterName,
+    lessonName: resolved.lessonName,
+    curriculumId: grade ? resolved.curriculumId : null,
+    chapterId: resolved.chapterId,
+    lessonId: resolved.lessonId,
   };
 }

@@ -1,7 +1,8 @@
 import { metric } from '@vercel/functions';
 import { NextResponse, type NextRequest } from 'next/server';
 import { getTeacherSession } from '@/lib/auth';
-import { getDb, upsertCurriculumEntry, writeAuditLog } from '@/lib/db';
+import { resolveCurriculumIds } from '@/lib/curriculum';
+import { getCurriculumCatalog, getDb, upsertCurriculumEntry, writeAuditLog } from '@/lib/db';
 import {
   PERIODIC_TERM_LABELS,
   type ContentBlock,
@@ -206,6 +207,10 @@ export async function GET(
       periodicTerm: exam.periodic_term ? (String(exam.periodic_term) as PeriodicTerm) : null,
       chapterName: exam.chapter_name ? String(exam.chapter_name) : null,
       lessonName: exam.lesson_name ? String(exam.lesson_name) : null,
+      curriculumId: exam.curriculum_id ? String(exam.curriculum_id) : null,
+      chapterId: exam.chapter_id ? String(exam.chapter_id) : null,
+      lessonId: exam.lesson_id ? String(exam.lesson_id) : null,
+      scopeNote: exam.scope_note ? String(exam.scope_note) : null,
       examInstructions: exam.exam_instructions ? String(exam.exam_instructions) : '',
       semester: String(exam.semester),
       topic: String(exam.topic),
@@ -552,21 +557,68 @@ export async function PATCH(
   let nextTopic =
     body.topic !== undefined ? String(body.topic).trim() : String(exam.topic);
 
-  if (body.contentCategory !== undefined || body.periodicTerm !== undefined || body.chapterName !== undefined || body.lessonName !== undefined) {
+  let nextCurriculumId: string | null = exam.curriculum_id ? String(exam.curriculum_id) : null;
+  let nextChapterId: string | null = exam.chapter_id ? String(exam.chapter_id) : null;
+  let nextLessonId: string | null = exam.lesson_id ? String(exam.lesson_id) : null;
+  let resolvedChapterName = nextChapterName;
+  let resolvedLessonName = nextLessonName;
+  const nextScopeNote: string | null =
+    body.scopeNote !== undefined
+      ? body.scopeNote
+        ? String(body.scopeNote).trim()
+        : null
+      : exam.scope_note
+      ? String(exam.scope_note)
+      : null;
+
+  if (
+    body.grade !== undefined ||
+    body.contentCategory !== undefined ||
+    body.periodicTerm !== undefined ||
+    body.chapterId !== undefined ||
+    body.chapterName !== undefined ||
+    body.lessonId !== undefined ||
+    body.lessonName !== undefined
+  ) {
+    const curCatalog = await getCurriculumCatalog();
     if (nextCategory === 'periodic' && nextPeriodicTerm) {
       nextSemester = PERIODIC_TERM_LABELS[nextPeriodicTerm];
       nextTopic = PERIODIC_TERM_LABELS[nextPeriodicTerm];
+      const metaResolved = resolveCurriculumIds({ catalog: curCatalog, grade: nextGrade });
+      nextCurriculumId = nextGrade ? metaResolved.curriculumId : null;
+      nextChapterId = null;
+      nextLessonId = null;
+      resolvedChapterName = null;
+      resolvedLessonName = null;
     } else if (nextCategory === 'regular') {
+      const resolved = resolveCurriculumIds({
+        catalog: curCatalog,
+        grade: nextGrade,
+        chapterId: body.chapterId !== undefined ? (body.chapterId ? String(body.chapterId) : null) : nextChapterId,
+        chapterName: nextChapterName,
+        lessonId: body.lessonId !== undefined ? (body.lessonId ? String(body.lessonId) : null) : nextLessonId,
+        lessonName: nextLessonName,
+      });
+      nextCurriculumId = nextGrade ? resolved.curriculumId : null;
+      nextChapterId = resolved.chapterId;
+      nextLessonId = resolved.lessonId;
+      resolvedChapterName = resolved.chapterName;
+      resolvedLessonName = resolved.lessonName;
       nextSemester = 'Ôn tập thường xuyên';
-      nextTopic = nextLessonName || nextChapterName || 'Ôn tập thường xuyên';
-      if (nextGrade && nextChapterName) {
+      nextTopic = resolvedLessonName || resolvedChapterName || 'Ôn tập thường xuyên';
+      if (nextGrade && resolvedChapterName && (!resolved.exactChapterMatch || (resolvedLessonName && !resolved.exactLessonMatch))) {
         await upsertCurriculumEntry({
           grade: nextGrade,
-          chapterName: nextChapterName,
-          lessonName: nextLessonName,
+          chapterName: resolvedChapterName,
+          lessonName: resolvedLessonName,
         });
       }
     } else {
+      nextCurriculumId = null;
+      nextChapterId = null;
+      nextLessonId = null;
+      resolvedChapterName = null;
+      resolvedLessonName = null;
       nextSemester = 'Chưa phân loại';
       nextTopic = 'Chưa phân loại';
     }
@@ -640,7 +692,8 @@ export async function PATCH(
 
   await db.execute({
     sql: `UPDATE exams
-          SET title = ?, grade = ?, content_category = ?, periodic_term = ?, chapter_name = ?, lesson_name = ?,
+          SET title = ?, grade = ?, content_category = ?, periodic_term = ?,
+              chapter_name = ?, lesson_name = ?, curriculum_id = ?, chapter_id = ?, lesson_id = ?, scope_note = ?,
               exam_instructions = ?, semester = ?, topic = ?, duration_minutes = ?,
               status = ?, previous_status = ?, deleted_at = ?, allow_retake = ?, enable_essay = ?,
               score_release_mode = ?, scores_released = ?, open_at = ?, close_at = ?, short_answer_config_json = ?,
@@ -651,8 +704,12 @@ export async function PATCH(
       nextGrade,
       nextCategory,
       nextPeriodicTerm,
-      nextChapterName,
-      nextLessonName,
+      resolvedChapterName,
+      resolvedLessonName,
+      nextCurriculumId,
+      nextChapterId,
+      nextLessonId,
+      nextScopeNote,
       nextExamInstructions,
       nextSemester,
       nextTopic,

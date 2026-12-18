@@ -3,12 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   DEFAULT_CURRICULUM_CATALOG,
+  DEFAULT_GRADE_CURRICULUM_META,
   detectExamClassification,
+  getDefaultGradeCurriculumMeta,
+  normalizeGradeCode,
+  resolveCurriculumIds,
 } from './curriculum';
 import {
   DEFAULT_SHORT_ANSWER_CONFIG,
   PERIODIC_TERM_LABELS,
   type CurriculumMap,
+  type GradeCurriculumMeta,
   type PeriodicTerm,
   type SystemSettings,
 } from './types';
@@ -109,6 +114,10 @@ const SCHEMA_STATEMENTS: string[] = [
     periodic_term TEXT,
     chapter_name TEXT,
     lesson_name TEXT,
+    curriculum_id TEXT,
+    chapter_id TEXT,
+    lesson_id TEXT,
+    scope_note TEXT,
     exam_instructions TEXT,
     duration_minutes INTEGER NOT NULL DEFAULT 60,
     status TEXT NOT NULL DEFAULT 'draft',
@@ -376,6 +385,10 @@ const EXAMS_COLUMN_MIGRATIONS: Array<{ col: string; def: string }> = [
   { col: 'periodic_term', def: `TEXT` },
   { col: 'chapter_name', def: `TEXT` },
   { col: 'lesson_name', def: `TEXT` },
+  { col: 'curriculum_id', def: `TEXT` },
+  { col: 'chapter_id', def: `TEXT` },
+  { col: 'lesson_id', def: `TEXT` },
+  { col: 'scope_note', def: `TEXT` },
   { col: 'exam_instructions', def: `TEXT` },
   { col: 'previous_status', def: `TEXT` },
   { col: 'deleted_at', def: `TEXT` },
@@ -413,6 +426,10 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
   await client.execute(
     `CREATE INDEX IF NOT EXISTS idx_exams_classification
      ON exams(status, grade, content_category, periodic_term, chapter_name, lesson_name)`
+  );
+  await client.execute(
+    `CREATE INDEX IF NOT EXISTS idx_exams_ppct_ids
+     ON exams(grade, content_category, chapter_id, lesson_id)`
   );
 
   // 2. Fix any previously imported rubric_image assets so students can see solution figures after submitting
@@ -538,6 +555,49 @@ async function runMigrationsAndBackfill(client: Client): Promise<void> {
       });
     }
   }
+
+  // 5. Non-destructive PPCT V5.7 ID backfill (preserves questions, attempts, and scores; never guesses ambiguous matches)
+  const examsMissingIds = await client.execute({
+    sql: `SELECT id, grade, content_category, chapter_name, lesson_name, curriculum_id, chapter_id, lesson_id
+          FROM exams
+          WHERE curriculum_id IS NULL
+             OR (content_category = 'regular' AND chapter_name IS NOT NULL AND chapter_id IS NULL)`,
+    args: [],
+  });
+  for (const row of examsMissingIds.rows) {
+    const g = normalizeGradeCode(String(row.grade || ''));
+    const cat = String(row.content_category || 'unclassified');
+    if (!g) continue;
+    if (cat === 'regular') {
+      const resolved = resolveCurriculumIds({
+        catalog: DEFAULT_CURRICULUM_CATALOG,
+        grade: g,
+        chapterId: row.chapter_id ? String(row.chapter_id) : null,
+        chapterName: row.chapter_name ? String(row.chapter_name) : null,
+        lessonId: row.lesson_id ? String(row.lesson_id) : null,
+        lessonName: row.lesson_name ? String(row.lesson_name) : null,
+      });
+      await client.execute({
+        sql: `UPDATE exams
+              SET curriculum_id = ?,
+                  chapter_id = COALESCE(chapter_id, ?),
+                  lesson_id = COALESCE(lesson_id, ?)
+              WHERE id = ?`,
+        args: [
+          resolved.curriculumId,
+          resolved.exactChapterMatch ? resolved.chapterId : null,
+          resolved.exactLessonMatch ? resolved.lessonId : null,
+          String(row.id),
+        ],
+      });
+    } else {
+      const meta = getDefaultGradeCurriculumMeta(g);
+      await client.execute({
+        sql: `UPDATE exams SET curriculum_id = ? WHERE id = ? AND curriculum_id IS NULL`,
+        args: [meta.curriculumId, String(row.id)],
+      });
+    }
+  }
 }
 
 export async function getDb(): Promise<Client> {
@@ -557,7 +617,10 @@ export async function getDb(): Promise<Client> {
   return client;
 }
 
-function mergeCurriculumWithDefaults(stored: CurriculumMap): CurriculumMap {
+function mergeCurriculumWithDefaults(
+  stored: CurriculumMap,
+  metaMap: Record<string, GradeCurriculumMeta & { isUploadedOverride?: boolean }>
+): CurriculumMap {
   const merged: CurriculumMap = {};
   const allGrades = new Set([
     ...Object.keys(DEFAULT_CURRICULUM_CATALOG),
@@ -567,12 +630,21 @@ function mergeCurriculumWithDefaults(stored: CurriculumMap): CurriculumMap {
   for (const g of allGrades) {
     const defChaps = DEFAULT_CURRICULUM_CATALOG[g] || [];
     const storedChaps = Array.isArray(stored?.[g]) ? stored[g] : [];
+    const gradeMeta = metaMap[g];
+    const hasUploadedOverride = Boolean(gradeMeta?.isUploadedOverride);
+    const isCodeVerified = Boolean(DEFAULT_GRADE_CURRICULUM_META[g]?.ppctVerified);
+
+    // For grades with uploaded PPCT override (e.g. Grade 6/8 uploaded by teacher), trust stored override completely
+    if (hasUploadedOverride && storedChaps.length > 0) {
+      merged[g] = storedChaps.map((c) => ({ ...c, ppctVerified: true }));
+      continue;
+    }
+
     const byName = new Map<string, (typeof defChaps)[number]>();
 
     for (const dc of defChaps) {
       byName.set(dc.chapterName.toLowerCase(), {
-        chapterNumber: dc.chapterNumber,
-        chapterName: dc.chapterName,
+        ...dc,
         lessons: dc.lessons.map((l) => ({ ...l })),
       });
     }
@@ -584,13 +656,20 @@ function mergeCurriculumWithDefaults(stored: CurriculumMap): CurriculumMap {
         byName.get(key) ||
         Array.from(byName.values()).find((c) => c.chapterNumber === sc.chapterNumber);
       if (!existing) {
+        // For code-verified PPCT grades, ignore legacy unflagged extra chapters from pre-V5.7 backups
+        if (isCodeVerified && !sc.lessons?.some((l) => l?.isCustom)) continue;
         byName.set(key, {
+          chapterId: sc.chapterId,
           chapterNumber: sc.chapterNumber || byName.size + 1,
           chapterName: sc.chapterName,
+          semester: sc.semester,
+          ppctVerified: sc.ppctVerified,
           lessons: Array.isArray(sc.lessons) ? sc.lessons.map((l) => ({ ...l })) : [],
         });
       } else if (Array.isArray(sc.lessons)) {
         for (const sl of sc.lessons) {
+          // For verified grades, only keep explicit custom lessons (so old pre-V5.7 merged lessons like stray Grade 11 B2 don't pollute PPCT)
+          if (isCodeVerified && !sl?.isCustom) continue;
           if (
             sl?.lessonName &&
             !existing.lessons.some(
@@ -598,6 +677,7 @@ function mergeCurriculumWithDefaults(stored: CurriculumMap): CurriculumMap {
             )
           ) {
             existing.lessons.push({
+              ...sl,
               lessonCode: sl.lessonCode || `CUSTOM_${existing.lessons.length + 1}`,
               lessonName: sl.lessonName,
             });
@@ -613,16 +693,87 @@ function mergeCurriculumWithDefaults(stored: CurriculumMap): CurriculumMap {
   return merged;
 }
 
-export async function getCurriculumCatalog(): Promise<CurriculumMap> {
+export async function getCurriculumMetaMap(): Promise<
+  Record<string, GradeCurriculumMeta & { isUploadedOverride?: boolean }>
+> {
   const db = await getDb();
+  const base: Record<string, GradeCurriculumMeta & { isUploadedOverride?: boolean }> = {};
+  for (const [g, m] of Object.entries(DEFAULT_GRADE_CURRICULUM_META)) {
+    base[g] = { ...m };
+  }
   const res = await db.execute({
-    sql: `SELECT value_json FROM system_settings WHERE key = 'curriculum_catalog' LIMIT 1`,
+    sql: `SELECT value_json FROM system_settings WHERE key = 'curriculum_meta' LIMIT 1`,
     args: [],
   });
+  if (res.rows.length === 0) return base;
+  try {
+    const parsed = JSON.parse(String(res.rows[0].value_json)) as Record<
+      string,
+      GradeCurriculumMeta & { isUploadedOverride?: boolean }
+    >;
+    for (const [g, m] of Object.entries(parsed || {})) {
+      if (m && typeof m === 'object') {
+        base[g] = { ...(base[g] || getDefaultGradeCurriculumMeta(g)), ...m };
+      }
+    }
+    return base;
+  } catch {
+    return base;
+  }
+}
+
+export async function saveGradePpctOverride(params: {
+  grade: string;
+  chapters: CurriculumMap[string];
+  meta: GradeCurriculumMeta & { isUploadedOverride?: boolean };
+}): Promise<{ catalog: CurriculumMap; metaMap: Record<string, GradeCurriculumMeta & { isUploadedOverride?: boolean }> }> {
+  const grade = normalizeGradeCode(params.grade);
+  const currentCatalog = await getCurriculumCatalog();
+  const currentMeta = await getCurriculumMetaMap();
+  const nextCatalog: CurriculumMap = {
+    ...currentCatalog,
+    [grade]: params.chapters,
+  };
+  const nextMeta = {
+    ...currentMeta,
+    [grade]: {
+      ...params.meta,
+      grade,
+      isUploadedOverride: true,
+    },
+  };
+  const nowIso = new Date().toISOString();
+  const db = await getDb();
+  await Promise.all([
+    db.execute({
+      sql: `INSERT INTO system_settings (key, value_json, updated_at)
+            VALUES ('curriculum_catalog', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      args: [JSON.stringify(nextCatalog), nowIso],
+    }),
+    db.execute({
+      sql: `INSERT INTO system_settings (key, value_json, updated_at)
+            VALUES ('curriculum_meta', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      args: [JSON.stringify(nextMeta), nowIso],
+    }),
+  ]);
+  return { catalog: nextCatalog, metaMap: nextMeta };
+}
+
+export async function getCurriculumCatalog(): Promise<CurriculumMap> {
+  const db = await getDb();
+  const [res, metaMap] = await Promise.all([
+    db.execute({
+      sql: `SELECT value_json FROM system_settings WHERE key = 'curriculum_catalog' LIMIT 1`,
+      args: [],
+    }),
+    getCurriculumMetaMap(),
+  ]);
   if (res.rows.length === 0) return DEFAULT_CURRICULUM_CATALOG;
   try {
     const parsed = JSON.parse(String(res.rows[0].value_json)) as CurriculumMap;
-    return mergeCurriculumWithDefaults(parsed);
+    return mergeCurriculumWithDefaults(parsed, metaMap);
   } catch {
     return DEFAULT_CURRICULUM_CATALOG;
   }
@@ -634,17 +785,19 @@ export async function upsertCurriculumEntry(params: {
   lessonName?: string | null;
 }): Promise<CurriculumMap> {
   const catalog = await getCurriculumCatalog();
-  const g = params.grade.trim();
+  const g = normalizeGradeCode(params.grade);
   const cName = params.chapterName.trim();
   const lName = (params.lessonName || '').trim();
   if (!g || !cName) return catalog;
 
   const gradeList = [...(catalog[g] || [])];
   let chap = gradeList.find((c) => c.chapterName.toLowerCase() === cName.toLowerCase());
+  const prefix = g === 'TS10' || g === 'TNTHPT' ? g : `M${g}`;
   if (!chap) {
     const m = cName.match(/Chương\s*(\d+)/i);
     const nextNum = m ? Number(m[1]) : gradeList.length + 1;
     chap = {
+      chapterId: `${prefix}-C${String(nextNum).padStart(2, '0')}`,
       chapterNumber: nextNum,
       chapterName: cName,
       lessons: [],
@@ -654,9 +807,13 @@ export async function upsertCurriculumEntry(params: {
 
   if (lName && !chap.lessons.some((l) => l.lessonName.toLowerCase() === lName.toLowerCase())) {
     const bm = lName.match(/^Bài\s*(\d+)/i);
+    const code = bm ? `B${bm[1]}` : `CUSTOM_${chap.lessons.length + 1}`;
     chap.lessons.push({
-      lessonCode: bm ? `B${bm[1]}` : `CUSTOM_${chap.lessons.length + 1}`,
+      lessonId: `${chap.chapterId || `${prefix}-C${String(chap.chapterNumber).padStart(2, '0')}`}-${code}`,
+      lessonCode: code,
       lessonName: lName,
+      isCustom: true,
+      lessonType: 'topic',
     });
   }
 

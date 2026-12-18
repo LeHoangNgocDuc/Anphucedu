@@ -1,6 +1,11 @@
 import { metric } from '@vercel/functions';
 import crypto from 'node:crypto';
 import {
+  getDefaultGradeCurriculumMeta,
+  normalizeGradeCode,
+  resolveCurriculumIds,
+} from '../curriculum';
+import {
   getCurriculumCatalog,
   getDb,
   getSystemSettings,
@@ -478,6 +483,27 @@ export async function importSingleDocxInBatch(
       finalCategory === 'regular'
         ? (ov?.lessonName !== undefined ? ov.lessonName : parsed.lessonName) || null
         : null;
+    const normGrade = normalizeGradeCode(finalGrade || '');
+    const resolvedIds =
+      normGrade && finalCategory === 'regular'
+        ? resolveCurriculumIds({
+            catalog,
+            grade: normGrade,
+            chapterName: finalChapterName,
+            lessonName: finalLessonName,
+          })
+        : null;
+    const finalCurriculumId: string | null = normGrade
+      ? resolvedIds?.curriculumId || getDefaultGradeCurriculumMeta(normGrade).curriculumId
+      : null;
+    const finalChapterId: string | null =
+      finalCategory === 'regular' ? resolvedIds?.chapterId || null : null;
+    const finalLessonId: string | null =
+      finalCategory === 'regular' ? resolvedIds?.lessonId || null : null;
+    const storedChapterName: string | null =
+      finalCategory === 'regular' ? resolvedIds?.chapterName || finalChapterName : null;
+    const storedLessonName: string | null =
+      finalCategory === 'regular' ? resolvedIds?.lessonName || finalLessonName : null;
     const finalDuration =
       ov?.durationMinutes && ov.durationMinutes >= 5
         ? Math.round(ov.durationMinutes)
@@ -663,18 +689,21 @@ export async function importSingleDocxInBatch(
     if (!existingExamRow) {
       await db.execute({
         sql: `INSERT INTO exams
-              (id, exam_code, title, subject, grade, content_category, periodic_term, chapter_name, lesson_name, semester, topic, duration_minutes, status, current_version_id, active_version_number, open_at, close_at, allow_retake, enable_essay, score_release_mode, scores_released, short_answer_config_json, school_header, teacher_note, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              (id, exam_code, title, subject, grade, content_category, periodic_term, chapter_name, lesson_name, curriculum_id, chapter_id, lesson_id, semester, topic, duration_minutes, status, current_version_id, active_version_number, open_at, close_at, allow_retake, enable_essay, score_release_mode, scores_released, short_answer_config_json, school_header, teacher_note, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           examId,
           examCode,
           examTitle,
           finalSubject,
-          finalGrade,
+          normGrade || finalGrade,
           finalCategory,
           finalPeriodicTerm,
-          finalChapterName,
-          finalLessonName,
+          storedChapterName,
+          storedLessonName,
+          finalCurriculumId,
+          finalChapterId,
+          finalLessonId,
           finalSemester,
           finalTopic,
           finalDuration,

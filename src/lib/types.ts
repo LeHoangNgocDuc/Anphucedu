@@ -149,16 +149,41 @@ export interface ParseWarning {
   assetId?: string;
 }
 
+export type LessonType = 'sgk' | 'review' | 'practice' | 'activity' | 'topic';
+
+export interface CurriculumLesson {
+  lessonId?: string; // Stable unique identifier e.g. 'M7-C01-B01'
+  lessonCode: string; // e.g. 'B1', 'B20', 'LTC', 'BTCC', 'HDTN1'
+  lessonName: string; // Exact SGK / PPCT title
+  semester?: 1 | 2;
+  weeks?: string; // e.g. 'Tuần 1' or 'Tuần 4-5'
+  periods?: number;
+  lessonType?: LessonType;
+  isCustom?: boolean;
+}
+
 export interface CurriculumChapter {
+  chapterId?: string; // Stable unique identifier e.g. 'M7-C01'
   chapterNumber: number;
   chapterName: string;
-  lessons: Array<{
-    lessonCode: string; // e.g. 'B1', 'B2', 'LTC'
-    lessonName: string;
-  }>;
+  semester?: 1 | 2 | 0; // 1 = HK1, 2 = HK2, 0 = Cả năm
+  ppctVerified?: boolean;
+  lessons: CurriculumLesson[];
 }
 
 export type CurriculumMap = Record<string, CurriculumChapter[]>;
+
+export interface GradeCurriculumMeta {
+  grade: string;
+  curriculumId: string;
+  title: string;
+  bookSeries: string;
+  schoolYear: string;
+  ppctVerified: boolean;
+  ppctStatusLabel: string;
+  ppctSource: string;
+  warningNote?: string;
+}
 
 export interface SystemSettings {
   autoPublishOnCleanImport: boolean;
@@ -171,11 +196,15 @@ export interface SystemSettings {
 
 export interface ExamClassification {
   subject: string;
-  grade: string; // '6'..'12' or '' if unclassified
+  grade: string; // '6'..'12', 'TS10', 'TNTHPT' or '' if unclassified
   contentCategory: ContentCategory; // 'regular' | 'periodic' | 'unclassified'
   periodicTerm: PeriodicTerm | null; // 'GKI' | 'CKI' | 'GKII' | 'CKII' | null
   chapterName: string | null;
   lessonName: string | null;
+  curriculumId?: string | null;
+  chapterId?: string | null;
+  lessonId?: string | null;
+  scopeNote?: string | null;
 }
 
 export interface ExamSummary {
@@ -190,6 +219,10 @@ export interface ExamSummary {
   periodicTerm: PeriodicTerm | null;
   chapterName: string | null;
   lessonName: string | null;
+  curriculumId?: string | null;
+  chapterId?: string | null;
+  lessonId?: string | null;
+  scopeNote?: string | null;
   examInstructions?: string | null;
   durationMinutes: number;
   status: ExamStatus;
